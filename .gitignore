@@ -1,0 +1,27 @@
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE & Editor
+.vscode/
+.idea/
+*.swp
+*~
+
+# Dependencies & Build artifacts
+node_modules/
+dist/
+dist-ssr/
+target/
+windows/target/
+release-artifacts/
+.build/
+.swiftpm/
+DerivedData/
+*.app/
+*.tsbuildinfo
+*.log
+*.pdb
+Cargo.lock
+windows/apps/desktop/src-tauri/gen/

@@ -1,0 +1,18 @@
+[package]
+name = "gcosmos-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gcosmos-probe"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+gcosmos-core.workspace = true
+gcosmos-diagnostics.workspace = true
+gcosmos-git-cli.workspace = true
+gcosmos-git-read.workspace = true
+gcosmos-graph.workspace = true
+serde_json.workspace = true

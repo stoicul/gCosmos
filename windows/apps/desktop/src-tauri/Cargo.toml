@@ -1,0 +1,24 @@
+[package]
+name = "gcosmos-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+gcosmos-core.workspace = true
+gcosmos-git-read.workspace = true
+gcosmos-git-cli.workspace = true
+gcosmos-graph.workspace = true
+gcosmos-diagnostics.workspace = true

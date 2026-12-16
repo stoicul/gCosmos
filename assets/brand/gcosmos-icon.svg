@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="coreGrad" cx="46%" cy="40%" r="62%">
+      <stop offset="0%" stop-color="#3B234A" />
+      <stop offset="55%" stop-color="#1E1B38" />
+      <stop offset="100%" stop-color="#121726" />
+    </radialGradient>
+    <linearGradient id="ringFrontGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FB923C" />
+      <stop offset="55%" stop-color="#F97316" />
+      <stop offset="100%" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="ringBackGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FB923C" stop-opacity="0.38" />
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0.38" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark-navy card with Solar Coral border -->
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="#121726" stroke="#F97316" stroke-opacity="0.86" stroke-width="5" />
+
+  <!-- Back half of horizontal equatorial disc (0 deg) behind planet core -->
+  <path d="M 26 134 A 102 30 0 0 1 230 134" fill="none" stroke="url(#ringBackGrad)" stroke-width="10" stroke-linecap="round" />
+
+  <!-- Planet core -->
+  <circle cx="128" cy="126" r="56" fill="url(#coreGrad)" stroke="#FB923C" stroke-width="4" />
+
+  <!-- Observatory "g" glyph -->
+  <text x="128" y="143" text-anchor="middle" font-family="Inter, Segoe UI, system-ui, sans-serif" font-weight="800" font-size="82" fill="#FFF7ED">g</text>
+
+  <!-- Front half of horizontal equatorial disc sweeping across lower foreground -->
+  <path d="M 26 134 A 102 30 0 0 0 230 134" fill="none" stroke="url(#ringFrontGrad)" stroke-width="12" stroke-linecap="round" />
+
+  <!-- Horizon orbital graph node dots -->
+  <circle cx="228" cy="134" r="11" fill="#A855F7" stroke="#121726" stroke-width="3" />
+  <circle cx="28" cy="134" r="8" fill="#FB923C" stroke="#121726" stroke-width="2.5" />
+</svg>
