@@ -13,7 +13,6 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
-  GitPullRequest,
   History,
   Layers,
   LayoutGrid,
@@ -21,12 +20,14 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
   Wand2,
 } from "lucide-react";
+import { AmbientEffectOverlay } from "./components/AmbientEffectOverlay";
 import { BrandLogo } from "./components/BrandLogo";
 import { ArchaeologyStudio } from "./features/archaeology/ArchaeologyStudio";
 import { ConflictResolver } from "./features/conflicts/ConflictResolver";
@@ -36,16 +37,28 @@ import { CommandTape } from "./features/diagnostics/CommandTape";
 import { GitDoctorModal } from "./features/diagnostics/GitDoctorModal";
 import { MultiRepoExposeModal } from "./features/expose/MultiRepoExposeModal";
 import { CommandPalette, type PaletteAction } from "./features/palette/CommandPalette";
+import { ProjectTabBar } from "./features/projects/ProjectTabBar";
+import { ProjectsSidebar } from "./features/projects/ProjectsSidebar";
+import { PrTabView } from "./features/prs/PrTabView";
 import { RebaseStudio } from "./features/rebase/RebaseStudio";
 import { CloneInitModal } from "./features/repo/CloneInitModal";
+import { SettingsModal } from "./features/settings/SettingsModal";
+import {
+  AMBIENT_EFFECT_MODES,
+  buildThemeCssVars,
+  normalizeProjectKey,
+  resolveEffectiveAppearance,
+} from "./features/settings/themes";
 import { StagingWorkbench } from "./features/staging/StagingWorkbench";
 import { TimeMachineModal } from "./features/timemachine/TimeMachineModal";
 import { OrbitStudio } from "./features/worktrees/OrbitStudio";
 import {
   abortActiveOperation,
+  addWorktree,
   applySmartAbsorb,
   applyStash,
   assignFileToLane,
+  batchFetchRepos,
   captureSnapshot,
   checkoutBranch,
   cherryPickCommit,
@@ -68,17 +81,24 @@ import {
   getCommitDetail,
   getCommitFileDiff,
   getImageDiff,
+  getPrDetail,
+  getPrFileDiff,
   getWorkingFileDiff,
   initRepo,
+  listWorktrees,
+  loadAppSettings,
   mergeBranch,
+  openExternalApp,
   openRepoObservatory,
   pullCurrent,
   pushCurrent,
+  removeWorktree,
   resolveConflictFile,
   restoreSnapshot,
   revertCommit,
   runGitDoctor,
   scanWorkspaceRepos,
+  setWindowAppearance,
   stageAllSafe,
   stageFiles,
   stageHunk,
@@ -87,8 +107,8 @@ import {
   unstageFiles,
   upsertStagingLane,
 } from "./bridge/gcosmosBridge";
-import type { MutationResult, WorkingTreeFile, ZoomOrbit } from "./bridge/types";
-import { useAppStore } from "./stores/appStore";
+import type { MutationResult, ProjectTabRef, WorkingTreeFile, ZoomOrbit } from "./bridge/types";
+import { DEFAULT_APP_SETTINGS, useAppStore } from "./stores/appStore";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
 
@@ -111,7 +131,11 @@ export function App() {
     snapshots,
     activeOperation,
     conflictedFiles,
-    forgePrs,
+    settings,
+    settingsOpen,
+    activeProjectRoot,
+    prsByProject,
+    activeTabByProject,
     activeView,
     zoomOrbit,
     expandedCapsuleIds,
@@ -148,7 +172,19 @@ export function App() {
     setObservatoryData,
     setLanes,
     setSnapshots,
-    setForgePrs,
+    hydrateSettings,
+    applyAmbientMode,
+    setSettingsOpen,
+    toggleSidebarCollapsed,
+    setActiveProjectRoot,
+    setProjectWorktrees,
+    setProjectPrs,
+    setProjectPrLoading,
+    setProjectPrError,
+    setActiveProjectTab,
+    setActivePrDetail,
+    setActivePrFileDiff,
+    setPrDetailLoading,
     selectCommit,
     setCommitDetail,
     setCommitFileDiff,
@@ -169,6 +205,8 @@ export function App() {
     setLoading,
     setError,
   } = useAppStore();
+
+  const [activityPulse, setActivityPulse] = useState(0);
 
   const [baseRef, setBaseRef] = useState("HEAD");
   const [headRef, setHeadRef] = useState("HEAD");
@@ -230,11 +268,13 @@ export function App() {
   );
 
   const loadRepo = useCallback(
-    async (targetPath: string) => {
+    async (targetPath: string, commitLimitOverride?: number) => {
       setLoading(true);
       setError(null);
+      setActivityPulse((p) => p + 1);
       try {
-        const payload = await openRepoObservatory(targetPath, 300);
+        const limit = commitLimitOverride ?? useAppStore.getState().settings.commitLimit ?? 300;
+        const payload = await openRepoObservatory(targetPath, limit);
         setObservatoryData(
           payload.summary,
           payload.layout,
@@ -248,7 +288,6 @@ export function App() {
           payload.commandEvents
         );
         setRepoInput(payload.summary.rootPath);
-        setForgePrs([]);
         const headBranch = payload.summary.headRef ?? "HEAD";
         const secondBranch =
           payload.summary.localBranches.find((b) => b.name !== headBranch)?.name ??
@@ -272,7 +311,142 @@ export function App() {
         setLoading(false);
       }
     },
-    [loadWorkingDiff, selectWorkingFile, setError, setForgePrs, setLoading, setObservatoryData, setRepoInput]
+    [loadWorkingDiff, selectWorkingFile, setError, setLoading, setObservatoryData, setRepoInput]
+  );
+
+  const refreshProjectWorktrees = useCallback(
+    async (projectRoot: string) => {
+      try {
+        const wts = await listWorktrees(projectRoot);
+        setProjectWorktrees(projectRoot, wts);
+      } catch {
+        // non-fatal if git worktree list unavailable
+      }
+    },
+    [setProjectWorktrees]
+  );
+
+  const refreshProjectPrs = useCallback(
+    async (projectRoot: string) => {
+      setProjectPrLoading(projectRoot, true);
+      setProjectPrError(projectRoot, null);
+      try {
+        const prs = await fetchForgePrs(projectRoot);
+        setProjectPrs(projectRoot, prs);
+      } catch (err) {
+        setProjectPrError(projectRoot, String(err));
+      } finally {
+        setProjectPrLoading(projectRoot, false);
+      }
+    },
+    [setProjectPrError, setProjectPrLoading, setProjectPrs]
+  );
+
+  const loadPrWorkspace = useCallback(
+    async (projectRoot: string, prNumber: number) => {
+      setPrDetailLoading(true);
+      setActivePrDetail(null);
+      setActivePrFileDiff(null);
+      try {
+        const detail = await getPrDetail(projectRoot, prNumber);
+        setActivePrDetail(detail);
+        if (detail.files.length > 0) {
+          const diffRes = await getPrFileDiff(projectRoot, prNumber, detail.files[0].path);
+          setActivePrFileDiff(diffRes.diff, diffRes.commandEvent);
+        }
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        setPrDetailLoading(false);
+      }
+    },
+    [setActivePrDetail, setActivePrFileDiff, setError, setPrDetailLoading]
+  );
+
+  const selectProjectTab = useCallback(
+    (projectRoot: string, tab: ProjectTabRef) => {
+      setActiveProjectRoot(projectRoot);
+      setActiveProjectTab(projectRoot, tab);
+      if (tab.kind === "main") {
+        void loadRepo(projectRoot);
+      } else if (tab.kind === "worktree") {
+        void loadRepo(tab.path);
+      } else {
+        void loadPrWorkspace(projectRoot, tab.number);
+      }
+    },
+    [loadPrWorkspace, loadRepo, setActiveProjectRoot, setActiveProjectTab]
+  );
+
+  const selectProject = useCallback(
+    (projectRoot: string) => {
+      setActiveProjectRoot(projectRoot);
+      const key = normalizeProjectKey(projectRoot);
+      const state = useAppStore.getState();
+      const savedTab: ProjectTabRef = state.activeTabByProject[key] ?? { kind: "main" };
+
+      if (savedTab.kind === "main") {
+        void loadRepo(projectRoot);
+      } else if (savedTab.kind === "worktree") {
+        void loadRepo(savedTab.path);
+      } else {
+        void loadRepo(projectRoot);
+        void loadPrWorkspace(projectRoot, savedTab.number);
+      }
+
+      if (state.settings.autoLoadPrsAndWorktrees) {
+        void refreshProjectWorktrees(projectRoot);
+        void refreshProjectPrs(projectRoot);
+      }
+    },
+    [
+      loadPrWorkspace,
+      loadRepo,
+      refreshProjectPrs,
+      refreshProjectWorktrees,
+      setActiveProjectRoot,
+    ]
+  );
+
+  const rescanWorkspace = useCallback(
+    async (customPath?: string, commitLimitOverride?: number) => {
+      const targetRoot = customPath ?? useAppStore.getState().workspacePath;
+      try {
+        const repos = await scanWorkspaceRepos(targetRoot);
+        setWorkspaceRepos(repos);
+        const currentInput = useAppStore.getState().repoInput;
+        const currentRoot = useAppStore.getState().activeProjectRoot;
+        const preferred =
+          (currentRoot &&
+            repos.find((r) => normalizeProjectKey(r.rootPath) === normalizeProjectKey(currentRoot))) ??
+          repos.find((r) => normalizeProjectKey(r.rootPath) === normalizeProjectKey(currentInput)) ??
+          repos[0];
+        if (preferred) {
+          setActiveProjectRoot(preferred.rootPath);
+          void loadRepo(preferred.rootPath, commitLimitOverride);
+          if (useAppStore.getState().settings.autoLoadPrsAndWorktrees) {
+            void refreshProjectWorktrees(preferred.rootPath);
+            void refreshProjectPrs(preferred.rootPath);
+          }
+        } else if (currentInput) {
+          setActiveProjectRoot(currentInput);
+          void loadRepo(currentInput, commitLimitOverride);
+        }
+      } catch {
+        const fallback = useAppStore.getState().repoInput;
+        if (fallback) {
+          setActiveProjectRoot(fallback);
+          void loadRepo(fallback, commitLimitOverride);
+        }
+      }
+    },
+    [
+      loadRepo,
+      refreshProjectPrs,
+      refreshProjectWorktrees,
+      setActiveProjectRoot,
+      setWorkspaceRepos,
+    ]
   );
 
   const runMutation = useCallback(
@@ -318,22 +492,27 @@ export function App() {
   );
 
   useEffect(() => {
-    scanWorkspaceRepos(workspacePath)
-      .then((repos) => {
-        setWorkspaceRepos(repos);
-        const preferred =
-          repos.find((r) => r.rootPath.toLowerCase() === repoInput.toLowerCase()) ??
-          repos[0];
-        if (preferred) {
-          void loadRepo(preferred.rootPath);
-        } else {
-          void loadRepo(repoInput);
-        }
+    void loadAppSettings(DEFAULT_APP_SETTINGS)
+      .then((loaded) => {
+        hydrateSettings(loaded);
+        void setWindowAppearance(1.0, loaded.backdropEffect).catch(() => {});
+        void rescanWorkspace(loaded.workspacePath, loaded.commitLimit);
       })
       .catch(() => {
-        void loadRepo(repoInput);
+        void rescanWorkspace(workspacePath);
       });
   }, []);
+
+  useEffect(() => {
+    if (!settings.autoFetchMinutes || settings.autoFetchMinutes <= 0) return;
+    const ms = settings.autoFetchMinutes * 60_000;
+    const timer = window.setInterval(() => {
+      const repos = useAppStore.getState().workspaceRepos;
+      if (repos.length === 0) return;
+      void batchFetchRepos(repos.map((r) => r.rootPath)).catch(() => {});
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [settings.autoFetchMinutes]);
 
   useEffect(() => {
     if (!summary || !selectedCommitOid) return;
@@ -356,9 +535,19 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Global shortcuts: Ctrl+K Palette, Ctrl+Shift+Z Zen Diff, Ctrl+Shift+T Time Machine, Ctrl+Shift+O Exposé, 1..6 views
+  // Global shortcuts: Ctrl+, Settings, Ctrl+B Sidebar, Ctrl+K Palette, Ctrl+Shift+Z Zen Diff, Ctrl+Shift+T Time Machine, Ctrl+Shift+O Exposé, 1..6 views
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(!useAppStore.getState().settingsOpen);
+        return;
+      }
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebarCollapsed();
+        return;
+      }
       if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen(!useAppStore.getState().commandPaletteOpen);
@@ -379,10 +568,15 @@ export function App() {
         setExposeOpen(!useAppStore.getState().exposeOpen);
         return;
       }
+      if (e.key === "Escape") {
+        if (useAppStore.getState().settingsOpen) setSettingsOpen(false);
+        if (useAppStore.getState().commandPaletteOpen) setCommandPaletteOpen(false);
+      }
       const target = e.target as HTMLElement | null;
       const typing =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
         target?.isContentEditable;
       if (!typing && !e.ctrlKey && !e.altKey) {
         if (e.key === "1") setActiveView("constellation");
@@ -395,7 +589,15 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setActiveView, setCommandPaletteOpen, setExposeOpen, setTimeMachineOpen, toggleZenDiff]);
+  }, [
+    setActiveView,
+    setCommandPaletteOpen,
+    setExposeOpen,
+    setSettingsOpen,
+    setTimeMachineOpen,
+    toggleSidebarCollapsed,
+    toggleZenDiff,
+  ]);
 
   const handleGhostHover = useCallback(
     (targetOid: string, targetRef: string) => {
@@ -455,6 +657,52 @@ export function App() {
       { id: "orbit-macro", label: "Constellation Orbit: Macro (Feature Capsules)", category: "Orbit", run: () => setZoomOrbit("macro") },
       { id: "orbit-std", label: "Constellation Orbit: Standard Rails", category: "Orbit", run: () => setZoomOrbit("standard") },
       { id: "orbit-micro", label: "Constellation Orbit: Micro (Metadata Cards)", category: "Orbit", run: () => setZoomOrbit("micro") },
+      {
+        id: "settings",
+        label: "Open Settings (Git, Themes, Transparency & Modes)",
+        category: "Settings",
+        shortcut: "Ctrl+,",
+        run: () => setSettingsOpen(true, "appearance"),
+      },
+      ...AMBIENT_EFFECT_MODES.filter((m) => m.id !== "none").flatMap((mode) => [
+        {
+          id: `ambient-effect-${mode.id}`,
+          label:
+            settings.ambientEffect === mode.id
+              ? `Ambient Mode (${mode.shortLabel}): Turn Off`
+              : `Ambient Mode (${mode.shortLabel}): Turn On`,
+          category: "Settings",
+          run: () =>
+            applyAmbientMode(settings.ambientEffect === mode.id ? "none" : mode.id, false),
+        },
+        ...(mode.preset
+          ? [
+              {
+                id: `ambient-preset-${mode.id}`,
+                label:
+                  settings.ambientEffect === mode.id &&
+                  settings.theme === mode.preset.themeId
+                    ? `Full ${mode.shortLabel} Theme Preset: Reset to Standard`
+                    : `Full ${mode.shortLabel} Theme Preset: Apply`,
+                category: "Settings",
+                run: () =>
+                  applyAmbientMode(
+                    settings.ambientEffect === mode.id &&
+                      settings.theme === mode.preset?.themeId
+                      ? "none"
+                      : mode.id,
+                    true
+                  ),
+              },
+            ]
+          : []),
+      ]),
+      {
+        id: "project-theme",
+        label: "Customize Active Project Theme & Colors",
+        category: "Settings",
+        run: () => setSettingsOpen(true, "projects", activeProjectRoot),
+      },
       { id: "clone", label: "Clone URL or Initialize Repository", category: "Repo", run: () => setCloneInitOpen(true) },
       {
         id: "doctor",
@@ -466,6 +714,18 @@ export function App() {
         },
       },
     ];
+
+    if (activeProjectRoot) {
+      list.push({
+        id: "refresh-prs-wts",
+        label: "Refresh Open PRs & Worktrees for Active Project",
+        category: "Project",
+        run: () => {
+          void refreshProjectWorktrees(activeProjectRoot);
+          void refreshProjectPrs(activeProjectRoot);
+        },
+      });
+    }
 
     if (summary) {
       list.push(
@@ -480,7 +740,7 @@ export function App() {
             }),
         },
         { id: "fetch", label: "Fetch All Remotes (Prune)", category: "Sync", run: () => void runMutation(() => fetchRemote(summary.rootPath, null)) },
-        { id: "pull", label: "Pull Current Branch", category: "Sync", run: () => void runMutation(() => pullCurrent(summary.rootPath, false)) },
+        { id: "pull", label: "Pull Current Branch", category: "Sync", run: () => void runMutation(() => pullCurrent(summary.rootPath, settings.defaultPullRebase)) },
         { id: "push", label: "Push Current Branch", category: "Sync", run: () => void runMutation(() => pushCurrent(summary.rootPath, false)) },
         { id: "stage-safe", label: "Stage All Safe (Skip Quarantine)", category: "Staging", run: () => void runMutation(() => stageAllSafe(summary.rootPath)) },
         { id: "unstage-all", label: "Unstage All Changes", category: "Staging", run: () => void runMutation(() => unstageAll(summary.rootPath)) }
@@ -498,15 +758,23 @@ export function App() {
     }
     return list;
   }, [
+    activeProjectRoot,
+    applyAmbientMode,
     loadRepo,
     refreshDoctor,
+    refreshProjectPrs,
+    refreshProjectWorktrees,
     runMutation,
     setActiveView,
     setCloneInitOpen,
     setDoctorOpen,
     setExposeOpen,
+    setSettingsOpen,
     setTimeMachineOpen,
     setZoomOrbit,
+    settings.ambientEffect,
+    settings.defaultPullRebase,
+    settings.theme,
     showToast,
     summary,
     toggleZenDiff,
@@ -525,8 +793,53 @@ export function App() {
     }
   };
 
+  const activeKey = activeProjectRoot ? normalizeProjectKey(activeProjectRoot) : null;
+  const currentProjectTab: ProjectTabRef = activeKey
+    ? activeTabByProject[activeKey] ?? { kind: "main" }
+    : { kind: "main" };
+  const activeWorktreePath =
+    currentProjectTab.kind === "worktree" ? currentProjectTab.path : null;
+  const activePrList = activeKey ? prsByProject[activeKey] ?? [] : [];
+  const activePrSummary =
+    currentProjectTab.kind === "pr"
+      ? activePrList.find((p) => p.number === currentProjectTab.number) ?? null
+      : null;
+
+  const effectiveAppearance = useMemo(
+    () => resolveEffectiveAppearance(settings, activeProjectRoot, activeWorktreePath),
+    [settings, activeProjectRoot, activeWorktreePath]
+  );
+
+  const isTranslucent =
+    settings.backdropEffect !== "none" ||
+    effectiveAppearance.surfaceOpacity < 0.99 ||
+    settings.translucentChrome;
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("translucent-window", isTranslucent);
+    document.documentElement.classList.toggle(
+      "theme-light",
+      Boolean(effectiveAppearance.theme.isLight)
+    );
+  }, [isTranslucent, effectiveAppearance.theme.isLight]);
+
+  const themeCssVars = useMemo(
+    () => ({
+      ...buildThemeCssVars(effectiveAppearance, settings.translucentChrome),
+      "--mono-font-size": `${settings.monoFontSize}px`,
+    }) as React.CSSProperties,
+    [effectiveAppearance, settings.translucentChrome, settings.monoFontSize]
+  );
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${isTranslucent ? "translucent-window" : ""} ${
+        settings.translucentChrome ? "translucent-chrome" : ""
+      } ${effectiveAppearance.theme.isLight ? "theme-light" : ""} ${
+        effectiveAppearance.isWinter ? "theme-winter" : ""
+      }`}
+      style={themeCssVars}
+    >
       {/* Top Toolbar */}
       <header className="topbar">
         <div className="brand-group">
@@ -538,34 +851,82 @@ export function App() {
         </div>
 
         <div className="mode-tabs">
-          <button className={`mode-tab ${activeView === "constellation" ? "active" : ""}`} onClick={() => setActiveView("constellation")}>
+          <button
+            className={`mode-tab ${activeView === "constellation" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("constellation");
+            }}
+          >
             <Activity size={13} /> Constellation
           </button>
-          <button className={`mode-tab ${activeView === "staging" ? "active" : ""}`} onClick={() => setActiveView("staging")}>
+          <button
+            className={`mode-tab ${activeView === "staging" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("staging");
+            }}
+          >
             <GitCommitHorizontal size={13} /> Staging
             {workingTree.length > 0 && <span className="badge badge-coral">{workingTree.length}</span>}
           </button>
-          <button className={`mode-tab ${activeView === "conflicts" ? "active" : ""}`} onClick={() => setActiveView("conflicts")}>
+          <button
+            className={`mode-tab ${activeView === "conflicts" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("conflicts");
+            }}
+          >
             <AlertTriangle size={13} /> Conflicts
             {conflictedFiles.length > 0 && <span className="badge badge-rose">{conflictedFiles.length}</span>}
           </button>
-          <button className={`mode-tab ${activeView === "rebase" ? "active" : ""}`} onClick={() => setActiveView("rebase")}>
+          <button
+            className={`mode-tab ${activeView === "rebase" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("rebase");
+            }}
+          >
             <Wand2 size={13} /> Rebase
           </button>
-          <button className={`mode-tab ${activeView === "orbit" ? "active" : ""}`} onClick={() => setActiveView("orbit")}>
+          <button
+            className={`mode-tab ${activeView === "orbit" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("orbit");
+            }}
+          >
             <Layers size={13} /> Orbit
           </button>
-          <button className={`mode-tab ${activeView === "explore" ? "active" : ""}`} onClick={() => setActiveView("explore")}>
+          <button
+            className={`mode-tab ${activeView === "explore" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("explore");
+            }}
+          >
             <Compass size={13} /> Explore
           </button>
         </div>
 
         <form
           className="repo-bar"
-          style={{ maxWidth: 320 }}
+          style={{ maxWidth: 300 }}
           onSubmit={(e) => {
             e.preventDefault();
-            void loadRepo(repoInput);
+            selectProject(repoInput);
           }}
         >
           <input
@@ -592,7 +953,12 @@ export function App() {
           <button className="btn" disabled={!summary || loading} onClick={() => summary && void runMutation(() => fetchRemote(summary.rootPath, null))} title="Fetch">
             <CloudDownload size={14} />
           </button>
-          <button className="btn" disabled={!summary || loading} onClick={() => summary && void runMutation(() => pullCurrent(summary.rootPath, false))} title="Pull">
+          <button
+            className="btn"
+            disabled={!summary || loading}
+            onClick={() => summary && void runMutation(() => pullCurrent(summary.rootPath, settings.defaultPullRebase))}
+            title={settings.defaultPullRebase ? "Pull (--rebase)" : "Pull"}
+          >
             <ArrowDownToLine size={14} />
           </button>
           <button className="btn" disabled={!summary || loading} onClick={() => summary && void runMutation(() => pushCurrent(summary.rootPath, false))} title="Push">
@@ -619,6 +985,13 @@ export function App() {
             title="Git Doctor"
           >
             <ShieldCheck size={14} color="#34D399" />
+          </button>
+          <button
+            className="btn"
+            onClick={() => setSettingsOpen(true, "appearance")}
+            title="Settings (Git, Themes, Transparency & Winter) (Ctrl+,)"
+          >
+            <Settings size={14} color="var(--accent-coral)" />
           </button>
         </div>
       </header>
@@ -649,7 +1022,81 @@ export function App() {
         </div>
       )}
 
-      {activeView === "staging" && (
+      <div className="workspace-frame">
+        {!zenDiff && (
+          <ProjectsSidebar
+            onSelectProject={selectProject}
+            onSelectTab={selectProjectTab}
+            onRescanWorkspace={() => void rescanWorkspace()}
+          />
+        )}
+
+        <div className="project-column">
+          <div
+            className="project-ambient-glow"
+            style={{ "--ambient-color": effectiveAppearance.accentPrimary } as React.CSSProperties}
+          />
+
+          {!zenDiff && (
+            <ProjectTabBar
+              onSelectTab={selectProjectTab}
+              onRefreshPrs={(root) => void refreshProjectPrs(root)}
+              onCreateWorktree={async (root, branch, wtPath) => {
+                try {
+                  const res = await addWorktree(root, wtPath, branch, true, null);
+                  appendCommandEvent(res.commandEvent);
+                  showToast("success", res.summary);
+                  await refreshProjectWorktrees(root);
+                  selectProjectTab(root, { kind: "worktree", path: wtPath });
+                  return true;
+                } catch (err) {
+                  setError(String(err));
+                  showToast("error", String(err));
+                  return false;
+                }
+              }}
+              onRemoveWorktree={(root, wtPath) => {
+                void removeWorktree(root, wtPath, false)
+                  .then(async (res) => {
+                    appendCommandEvent(res.commandEvent);
+                    showToast("success", res.summary);
+                    await refreshProjectWorktrees(root);
+                    if (
+                      currentProjectTab.kind === "worktree" &&
+                      normalizeProjectKey(currentProjectTab.path) === normalizeProjectKey(wtPath)
+                    ) {
+                      selectProjectTab(root, { kind: "main" });
+                    }
+                  })
+                  .catch((err) => {
+                    setError(String(err));
+                    showToast("error", String(err));
+                  });
+              }}
+              onOpenTerminal={(targetPath) =>
+                void openExternalApp(targetPath, settings.preferredTerminal)
+                  .then((msg) => showToast("info", msg))
+                  .catch((err) => setError(String(err)))
+              }
+            />
+          )}
+
+          {currentProjectTab.kind === "pr" && activeProjectRoot ? (
+            <PrTabView
+              projectRoot={activeProjectRoot}
+              prSummary={activePrSummary}
+              onRefreshPr={(prNum) => void loadPrWorkspace(activeProjectRoot, prNum)}
+              onAfterCheckout={async () => {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }}
+              onAfterWorktreeCreated={async (wtPath) => {
+                await refreshProjectWorktrees(activeProjectRoot);
+                selectProjectTab(activeProjectRoot, { kind: "worktree", path: wtPath });
+              }}
+            />
+          ) : (
+            <>
+              {activeView === "staging" && (
         <StagingWorkbench
           workingTree={workingTree}
           lanes={lanes}
@@ -730,13 +1177,22 @@ export function App() {
         <OrbitStudio
           repoPath={summary.rootPath}
           loading={loading}
+          preferredTerminal={settings.preferredTerminal}
           onSwitchRepo={(p) => {
             setActiveView("constellation");
-            void loadRepo(p);
+            if (activeProjectRoot && normalizeProjectKey(p) !== normalizeProjectKey(activeProjectRoot)) {
+              selectProjectTab(activeProjectRoot, { kind: "worktree", path: p });
+            } else {
+              void loadRepo(p);
+            }
+          }}
+          onWorktreesChanged={(wts) => {
+            if (activeProjectRoot) setProjectWorktrees(activeProjectRoot, wts);
           }}
           onAfterMutation={async (msg) => {
             showToast("success", msg);
             await loadRepo(summary.rootPath);
+            if (activeProjectRoot) await refreshProjectWorktrees(activeProjectRoot);
           }}
           onToast={(msg) => showToast("info", msg)}
           onError={setError}
@@ -759,26 +1215,6 @@ export function App() {
         <div className={`main-workspace ${zenDiff ? "zen-inspector" : ""}`}>
           {!zenDiff && (
             <aside className="sidebar">
-              <div>
-                <div className="section-header">
-                  <span>Cosmos Workspace ({workspaceRepos.length})</span>
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  {workspaceRepos.map((repo) => (
-                    <div
-                      key={repo.rootPath}
-                      className={`list-item ${summary?.rootPath === repo.rootPath ? "active" : ""}`}
-                      onClick={() => void loadRepo(repo.rootPath)}
-                    >
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {repo.repoName}
-                      </span>
-                      <span className="badge">{repo.headRef ?? "repo"}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
               <div>
                 <div className="section-header">
                   <span>Local Branches ({summary?.localBranches.length ?? 0})</span>
@@ -854,45 +1290,6 @@ export function App() {
                   ))}
                 </div>
               </div>
-
-              {/* Opt-in Forge PRs (gh / glab) */}
-              {summary && (
-                <div>
-                  <div className="section-header">
-                    <span>Forge PRs ({forgePrs.length})</span>
-                    <button
-                      className="btn-icon"
-                      title="Load PRs via gh CLI"
-                      onClick={() =>
-                        void fetchForgePrs(summary.rootPath)
-                          .then(setForgePrs)
-                          .catch((e) => setError(String(e)))
-                      }
-                    >
-                      <RefreshCw size={11} />
-                    </button>
-                  </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    {forgePrs.length === 0 ? (
-                      <div className="muted-empty">Click refresh to query open PRs (`gh`)</div>
-                    ) : (
-                      forgePrs.slice(0, 8).map((pr) => (
-                        <div
-                          key={pr.number}
-                          className="list-item"
-                          onClick={() => void runMutation(() => checkoutBranch(summary.rootPath, pr.headRef))}
-                          title={`Click to checkout ${pr.headRef}`}
-                        >
-                          <span className="file-label" style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                            <GitPullRequest size={12} color="#34D399" />#{pr.number} {pr.title}
-                          </span>
-                          <span className="badge">{pr.checksState}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
 
               <div>
                 <div className="section-header">
@@ -1213,8 +1610,25 @@ export function App() {
           </aside>
         </div>
       )}
+            </>
+          )}
+
+          <AmbientEffectOverlay
+            effect={effectiveAppearance.ambientEffect}
+            intensity={effectiveAppearance.ambientEffectIntensity}
+            isBusy={loading}
+            activityPulse={activityPulse}
+          />
+        </div>
+      </div>
 
       <CommandTape events={commandEvents} expanded={tapeExpanded} onToggle={toggleTape} />
+
+      {settingsOpen && (
+        <SettingsModal
+          onRescanWorkspace={(newPath) => void rescanWorkspace(newPath)}
+        />
+      )}
 
       {doctorOpen && (
         <GitDoctorModal report={doctorReport} onClose={() => setDoctorOpen(false)} onRefresh={() => void refreshDoctor(summary?.rootPath)} />
@@ -1223,8 +1637,8 @@ export function App() {
       {exposeOpen && (
         <MultiRepoExposeModal
           repos={workspaceRepos}
-          activeRepoPath={summary?.rootPath ?? null}
-          onSelectRepo={(p) => void loadRepo(p)}
+          activeRepoPath={activeProjectRoot ?? summary?.rootPath ?? null}
+          onSelectRepo={(p) => selectProject(p)}
           onClose={() => setExposeOpen(false)}
         />
       )}

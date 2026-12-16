@@ -373,7 +373,75 @@ export interface ForgePullRequest {
   author: string;
   url: string;
   checksState: string;
+  baseRef?: string;
+  isDraft?: boolean;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  reviewDecision?: string;
+  updatedAt?: string;
+  body?: string;
 }
+
+export interface PrCheckItem {
+  name: string;
+  status: string;
+  conclusion: string;
+}
+
+export interface PrDetail {
+  pr: ForgePullRequest;
+  checks: PrCheckItem[];
+  files: CommitChangedFile[];
+}
+
+export type BackdropEffect = "none" | "acrylic" | "mica" | "tabbed";
+export type AmbientEffect = "none" | "snowfall";
+
+export interface GitConfigSettings {
+  scope: string;
+  userName: string | null;
+  userEmail: string | null;
+  defaultBranch: string | null;
+  pullRebase: string | null;
+  fetchPrune: string | null;
+  coreAutocrlf: string | null;
+  commitGpgsign: string | null;
+  pushAutoSetupRemote: string | null;
+}
+
+export interface ProjectAppearanceOverride {
+  themeId?: string | null;
+  accentColor?: string | null;
+  surfaceOpacity?: number | null;
+  ambientEffect?: AmbientEffect | null;
+  ambientEffectIntensity?: number | null;
+}
+
+export interface AppSettings {
+  theme: string;
+  accentColor: string | null;
+  surfaceOpacity: number;
+  backdropEffect: BackdropEffect;
+  translucentChrome: boolean;
+  ambientEffect: AmbientEffect;
+  ambientEffectIntensity: number;
+  monoFontSize: number;
+  workspacePath: string;
+  commitLimit: number;
+  autoLoadPrsAndWorktrees: boolean;
+  autoFetchMinutes: number;
+  defaultPullRebase: boolean;
+  defaultDiffMode: "unified" | "split";
+  preferredTerminal: "tcosmos" | "terminal" | "powershell";
+  sidebarCollapsed: boolean;
+  projectAppearances: Record<string, ProjectAppearanceOverride>;
+}
+
+export type ProjectTabRef =
+  | { kind: "main" }
+  | { kind: "worktree"; path: string }
+  | { kind: "pr"; number: number };
 
 export interface BatchFetchEntry {
   repoPath: string;

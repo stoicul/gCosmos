@@ -2,6 +2,21 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
+## [0.3.0] - 2026-12-17
+
+### Settings, Themes, Transparency & Ambient Modes
+- Added a full Settings modal (`Ctrl+,`, topbar gear icon) with Global/Repository `.gitconfig` editor (`user.name`, `user.email`, `init.defaultBranch`, `pull.rebase`, `fetch.prune`, `core.autocrlf`, `commit.gpgsign`, `push.autoSetupRemote`), workspace scan root, background auto-fetch, and preferred terminal selection.
+- Added global color themes (`Cosmos`, `Developer`, and `macOS Classic` presets), custom accent color swatches, surface opacity slider, Windows 11 DWM Acrylic/Mica/Tabbed glass backdrop, and an extensible Ambient & Seasonal Modes system starting with Winter (Snowfall + interactive bottom snowdrift).
+- Added per-project appearance overrides (color theme, accent color, opacity, and ambient mode) via the project right-click/palette popover and Settings (`Project Themes` tab), inherited automatically by linked worktrees.
+
+### Projects Sidebar, Open PR Tabs & Multi-Worktree Tabs
+- Added a persistent collapsible Left Projects Sidebar (`Ctrl+B`) listing workspace repositories with branch, dirty-file, PR, and worktree badges plus quick-jump sub-items.
+- Added a per-project Tab Bar featuring the Main repository tab, linked Worktree tabs (with inline `+ Worktree`, terminal launch, and remove actions), and Open PR tabs (`gh` / `glab` integration).
+- Added `PrTabView` displaying PR metadata, CI checks, changed files with syntax-highlighted unified/split diffs, one-click Checkout Branch, Open in Worktree Tab, in-memory Dry-Run Merge, and Open in Browser.
+
+### Brand & Taskbar Icon
+- Enlarged the Windows taskbar icon artwork to full-bleed (~99% canvas fill) with all 9 native Windows DPI ICO frames (`16..256px`).
+
 ## [0.2.0] - 2026-12-16
 
 ### Brand & Suite Alignment

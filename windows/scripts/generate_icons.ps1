@@ -34,30 +34,32 @@ function Render-GCosmosIcon {
     $g.Clear([System.Drawing.Color]::Transparent)
 
     $s = [float]$Size
-    $p = { param([float]$v) return $v * 0.01 * $s }
+    $scale = 1.10
+    $p = { param([float]$v) return ((($v - 50.0) * $scale) + 50.0) * 0.01 * $s }
+    $d = { param([float]$v) return ($v * $scale) * 0.01 * $s }
 
     # 1. Rounded dark-navy card (#121726) with Solar Coral-Orange border (#EA580C @ 82%)
     $margin = & $p 6.0
-    $cardSize = & $p 88.0
-    $radius = & $p 22.0
+    $cardSize = & $d 88.0
+    $radius = & $d 22.0
     $cardPath = New-RoundedRectPath -x $margin -y $margin -w $cardSize -h $cardSize -r $radius
 
     $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 18, 23, 38))
     $g.FillPath($bgBrush, $cardPath)
 
-    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(209, 234, 88, 12), [Math]::Max(1.5, (& $p 2.0)))
+    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(209, 234, 88, 12), [Math]::Max(1.5, (& $d 2.0)))
     $g.DrawPath($borderPen, $cardPath)
 
     # 2. Horizontal Solar Amber orbital ring (0 deg, strictly BEHIND planet core)
     $ringX = & $p 12.0
     $ringY = & $p 36.0
-    $ringW = & $p 76.0
-    $ringH = & $p 28.0
-    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 251, 191, 36), [Math]::Max(2.0, (& $p 4.5)))
+    $ringW = & $d 76.0
+    $ringH = & $d 28.0
+    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 251, 191, 36), [Math]::Max(2.0, (& $d 4.5)))
     $g.DrawEllipse($ringPen, $ringX, $ringY, $ringW, $ringH)
 
     # 3. Planet core with radial halo (#5C2410 -> #141A29) + Solar Coral-Orange ring (#EA580C)
-    $coreR = & $p 22.0
+    $coreR = & $d 22.0
     $coreX = ($s * 0.5) - $coreR
     $coreY = ($s * 0.5) - $coreR
     $coreD = $coreR * 2.0
@@ -70,7 +72,7 @@ function Render-GCosmosIcon {
     $pgb.SurroundColors = @([System.Drawing.Color]::FromArgb(255, 20, 26, 41))
     $g.FillPath($pgb, $corePath)
 
-    $corePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 234, 88, 12), [Math]::Max(2.0, (& $p 5.0)))
+    $corePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 234, 88, 12), [Math]::Max(2.0, (& $d 5.0)))
     $g.DrawEllipse($corePen, $coreX, $coreY, $coreD, $coreD)
 
     # 4. Custom vector Observatory 'g' glyph (#F0F9FF) with even-odd counter
@@ -90,7 +92,7 @@ function Render-GCosmosIcon {
     $gPath.AddLine((& $p 51.7), (& $p 39.4), (& $p 51.7), (& $p 38.2))
     $gPath.CloseFigure()
 
-    $gPath.AddEllipse((& $p 41.3), (& $p 41.5), (& $p 10.2), (& $p 10.0))
+    $gPath.AddEllipse((& $p 41.3), (& $p 41.5), (& $d 10.2), (& $d 10.0))
 
     $glyphBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 240, 249, 255))
     $g.FillPath($glyphBrush, $gPath)
@@ -99,11 +101,11 @@ function Render-GCosmosIcon {
     $nodeCx = & $p 59.6
     $nodeCy = & $p 40.8
 
-    $haloR = [Math]::Max(2.2, (& $p 4.4))
+    $haloR = [Math]::Max(2.2, (& $d 4.4))
     $haloBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(56, 251, 191, 36))
     $g.FillEllipse($haloBrush, ($nodeCx - $haloR), ($nodeCy - $haloR), ($haloR * 2.0), ($haloR * 2.0))
 
-    $nodeR = [Math]::Max(1.4, (& $p 2.5))
+    $nodeR = [Math]::Max(1.4, (& $d 2.5))
     $nodeBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 251, 191, 36))
     $g.FillEllipse($nodeBrush, ($nodeCx - $nodeR), ($nodeCy - $nodeR), ($nodeR * 2.0), ($nodeR * 2.0))
 
@@ -172,6 +174,6 @@ function Save-MultiSizeIco {
 Save-PngIcon -Size 32 -Path (Join-Path $OutDir "32x32.png")
 Save-PngIcon -Size 128 -Path (Join-Path $OutDir "128x128.png")
 Save-PngIcon -Size 512 -Path (Join-Path $OutDir "icon.png")
-Save-MultiSizeIco -Sizes @(32, 48, 128, 256) -Path (Join-Path $OutDir "icon.ico")
+Save-MultiSizeIco -Sizes @(16, 20, 24, 32, 40, 48, 64, 128, 256) -Path (Join-Path $OutDir "icon.ico")
 
 Get-ChildItem $OutDir | Select-Object Name, Length

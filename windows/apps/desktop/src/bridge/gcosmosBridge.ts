@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AbsorbSuggestion,
+  AppSettings,
+  BackdropEffect,
   BatchFetchEntry,
   BisectState,
   BlameLine,
@@ -12,11 +14,13 @@ import type {
   FileDiffResponse,
   FileHistoryEntry,
   ForgePullRequest,
+  GitConfigSettings,
   IgnoreRuleMatch,
   ImageDiffData,
   LfsStatusInfo,
   MutationResult,
   PickaxeHit,
+  PrDetail,
   RebasePlanItem,
   RepoObservatoryPayload,
   RepoSummary,
@@ -26,6 +30,12 @@ import type {
   SubmoduleInfo,
   WorktreeInfo,
 } from "./types";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+const LOCAL_SETTINGS_KEY = "gcosmos_settings_v1";
 
 export async function runGitDoctor(repoPath?: string): Promise<DoctorReport> {
   return invoke<DoctorReport>("run_git_doctor", {
@@ -552,7 +562,7 @@ export async function getImageDiff(
 
 export async function openExternalApp(
   path: string,
-  mode: "explorer" | "tcosmos" | "terminal"
+  mode: "explorer" | "tcosmos" | "terminal" | "powershell" | "url"
 ): Promise<string> {
   return invoke<string>("open_external_cmd", { path, mode });
 }
@@ -652,4 +662,111 @@ export async function batchFetchRepos(
   repoPaths: string[]
 ): Promise<BatchFetchEntry[]> {
   return invoke<BatchFetchEntry[]>("batch_fetch_repos_cmd", { repoPaths });
+}
+
+export async function loadAppSettings(fallback: AppSettings): Promise<AppSettings> {
+  if (!isTauriRuntime()) {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_SETTINGS_KEY);
+      if (raw) {
+        return { ...fallback, ...(JSON.parse(raw) as Partial<AppSettings>) };
+      }
+    } catch {
+      // ignore localStorage errors
+    }
+    return fallback;
+  }
+  const loaded = await invoke<Partial<AppSettings>>("settings_load");
+  return {
+    ...fallback,
+    ...loaded,
+    projectAppearances: {
+      ...fallback.projectAppearances,
+      ...(loaded.projectAppearances ?? {}),
+    },
+  };
+}
+
+export async function saveAppSettings(settings: AppSettings): Promise<void> {
+  if (!isTauriRuntime()) {
+    try {
+      window.localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  await invoke<void>("settings_save", { settings });
+}
+
+export async function setWindowAppearance(
+  appOpacity: number,
+  backdropEffect: BackdropEffect
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("window_set_appearance", { appOpacity, backdropEffect });
+}
+
+export async function readGitConfig(
+  repoPath: string | null,
+  global: boolean
+): Promise<GitConfigSettings> {
+  return invoke<GitConfigSettings>("read_git_config_cmd", { repoPath, global });
+}
+
+export async function writeGitConfig(
+  repoPath: string | null,
+  global: boolean,
+  config: GitConfigSettings
+): Promise<MutationResult> {
+  return invoke<MutationResult>("write_git_config_cmd", {
+    repoPath,
+    global,
+    config,
+  });
+}
+
+export async function getPrDetail(
+  repoPath: string,
+  prNumber: number
+): Promise<PrDetail> {
+  return invoke<PrDetail>("get_pr_detail_cmd", { repoPath, prNumber });
+}
+
+export async function getPrFileDiff(
+  repoPath: string,
+  prNumber: number,
+  filePath: string
+): Promise<FileDiffResponse> {
+  return invoke<FileDiffResponse>("get_pr_file_diff_cmd", {
+    repoPath,
+    prNumber,
+    filePath,
+  });
+}
+
+export async function checkoutPr(
+  repoPath: string,
+  prNumber: number,
+  headRef: string
+): Promise<MutationResult> {
+  return invoke<MutationResult>("checkout_pr_cmd", {
+    repoPath,
+    prNumber,
+    headRef,
+  });
+}
+
+export async function openPrWorktree(
+  repoPath: string,
+  prNumber: number,
+  headRef: string,
+  worktreePath: string
+): Promise<MutationResult> {
+  return invoke<MutationResult>("open_pr_worktree_cmd", {
+    repoPath,
+    prNumber,
+    headRef,
+    worktreePath,
+  });
 }

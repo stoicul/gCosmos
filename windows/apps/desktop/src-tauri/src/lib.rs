@@ -3,28 +3,30 @@ use std::time::Instant;
 
 use chrono::Utc;
 use gcosmos_core::{
-    AbsorbSuggestion, ActiveOperation, BisectState, BlameLine, BloatObject, CommitDetail,
-    ConflictFileDetail, DoctorReport, DryRunPreview, FileDiff, FileHistoryEntry, ForgePullRequest,
-    GitCommandEvent, GraphLayout, IgnoreRuleMatch, ImageDiffData, LfsStatusInfo, MacroCapsule,
-    MutationResult, PickaxeHit, RebasePlanItem, RepoSummary, SnapshotEntry, StackBranchNode,
-    StagingLane, StashEntry, SubmoduleInfo, WorkingTreeFile, WorktreeInfo,
+    AbsorbSuggestion, ActiveOperation, AppSettings, BisectState, BlameLine, BloatObject,
+    CommitDetail, ConflictFileDetail, DoctorReport, DryRunPreview, FileDiff, FileHistoryEntry,
+    ForgePullRequest, GitCommandEvent, GitConfigSettings, GraphLayout, IgnoreRuleMatch,
+    ImageDiffData, LfsStatusInfo, MacroCapsule, MutationResult, PickaxeHit, PrDetail,
+    RebasePlanItem, RepoSummary, SnapshotEntry, StackBranchNode, StagingLane, StashEntry,
+    SubmoduleInfo, WorkingTreeFile, WorktreeInfo,
 };
 use gcosmos_diagnostics::run_doctor;
 use gcosmos_diff::{build_hunk_patch, build_line_selection_patch};
 use gcosmos_git_cli::{
     abort_active_operation, add_worktree, analyze_repo_bloat, analyze_smart_absorb,
-    apply_absorb_fixups, apply_patch_to_index, apply_stash, bisect_mark, bisect_reset,
-    bisect_start, blame_file, checkout_branch, cherry_pick_commit, clone_repository,
-    continue_active_operation, create_branch, create_commit, create_stash, create_tag,
-    debug_gitignore, delete_branch, delete_tag, detect_active_operation, detect_branch_stacks,
-    diff_commit_file, diff_working_file, discard_file, drop_stash, dry_run_merge_tree,
-    execute_visual_rebase, fetch_forge_prs, fetch_remote, file_history, get_bisect_state,
-    init_repository, inspect_lfs, lfs_pull, list_conflicted_files, list_rebase_plan, list_stashes,
-    list_submodules, list_worktrees, merge_branch, open_external_app, pickaxe_search,
-    prune_worktrees, pull_current, push_current, read_commit_detail, read_conflict_file_detail,
-    read_file_at_commit, read_image_diff_data, remove_worktree, restack_cascade, revert_commit,
-    save_resolved_conflict, set_stack_parent, stage_all, stage_files, unstage_all, unstage_files,
-    update_submodules, batch_fetch_repos,
+    apply_absorb_fixups, apply_patch_to_index, apply_stash, batch_fetch_repos, bisect_mark,
+    bisect_reset, bisect_start, blame_file, checkout_branch, checkout_pr, cherry_pick_commit,
+    clone_repository, continue_active_operation, create_branch, create_commit, create_stash,
+    create_tag, debug_gitignore, delete_branch, delete_tag, detect_active_operation,
+    detect_branch_stacks, diff_commit_file, diff_working_file, discard_file, drop_stash,
+    dry_run_merge_tree, execute_visual_rebase, fetch_forge_prs, fetch_remote, file_history,
+    get_bisect_state, get_pr_detail, get_pr_file_diff, init_repository, inspect_lfs, lfs_pull,
+    list_conflicted_files, list_rebase_plan, list_stashes, list_submodules, list_worktrees,
+    merge_branch, open_external_app, open_pr_worktree, pickaxe_search, prune_worktrees,
+    pull_current, push_current, read_commit_detail, read_conflict_file_detail,
+    read_file_at_commit, read_git_config_settings, read_image_diff_data, remove_worktree,
+    restack_cascade, revert_commit, save_resolved_conflict, set_stack_parent, stage_all,
+    stage_files, unstage_all, unstage_files, update_submodules, write_git_config_settings,
 };
 use gcosmos_git_read::{
     read_commits, read_repo_summary, read_repo_summary_lightweight, read_working_tree_status,
@@ -220,7 +222,8 @@ async fn scan_workspace_repos(root_path: String) -> Result<Vec<RepoSummary>, Str
         if let Ok(entries) = std::fs::read_dir(&root) {
             for entry in entries.flatten().take(48) {
                 let p = entry.path();
-                if p.is_dir() && p.join(".git").exists() {
+                // Linked git worktrees use a `.git` file; keep only primary repositories on the top-level list.
+                if p.is_dir() && p.join(".git").is_dir() {
                     if let Ok(summary) = read_repo_summary_lightweight(&p) {
                         if !repos.iter().any(|r| r.root_path == summary.root_path) {
                             repos.push(summary);
@@ -1066,10 +1069,248 @@ async fn batch_fetch_repos_cmd(repo_paths: Vec<String>) -> Result<Vec<BatchFetch
     .await
 }
 
+fn settings_file_path() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata).join("gCosmos").join("settings.json");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("gcosmos")
+                .join("settings.json");
+        }
+    }
+    std::env::temp_dir().join("gcosmos-settings.json")
+}
+
+fn load_app_settings_from_disk() -> AppSettings {
+    let path = settings_file_path();
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AppSettings::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_app_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
+    let path = settings_file_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(path, json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn settings_load() -> Result<AppSettings, String> {
+    Ok(load_app_settings_from_disk())
+}
+
+#[tauri::command]
+fn settings_save(settings: AppSettings) -> Result<(), String> {
+    save_app_settings_to_disk(&settings)
+}
+
+#[tauri::command]
+fn window_set_appearance(
+    window: tauri::Window,
+    app_opacity: f32,
+    backdrop_effect: String,
+) -> Result<(), String> {
+    apply_native_window_appearance(&window, app_opacity, &backdrop_effect)
+}
+
+#[cfg(windows)]
+fn apply_native_window_appearance(
+    window: &tauri::Window,
+    app_opacity: f32,
+    backdrop_effect: &str,
+) -> Result<(), String> {
+    use std::ffi::c_void;
+    use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
+    use windows::Win32::Foundation::{COLORREF, HWND};
+    use windows::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+    use windows::Win32::UI::Controls::MARGINS;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+
+    let raw_hwnd = window.hwnd().map_err(|e| e.to_string())?;
+    let hwnd = HWND(raw_hwnd.0 as *mut c_void);
+    let clamped_opacity = app_opacity.clamp(0.4, 1.0);
+
+    let effects_cfg = match backdrop_effect {
+        "acrylic" => Some(
+            EffectsBuilder::new()
+                .effect(Effect::Acrylic)
+                .state(EffectState::Active)
+                .color(Color(9, 13, 22, 28))
+                .build(),
+        ),
+        "mica" => Some(
+            EffectsBuilder::new()
+                .effect(Effect::Mica)
+                .state(EffectState::Active)
+                .build(),
+        ),
+        "tabbed" => Some(
+            EffectsBuilder::new()
+                .effect(Effect::Tabbed)
+                .state(EffectState::Active)
+                .build(),
+        ),
+        _ => None,
+    };
+
+    let _ = window.set_effects(effects_cfg);
+
+    unsafe {
+        let dark_mode: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_mode as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let glass_margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &glass_margins);
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        if clamped_opacity < 0.995 && backdrop_effect == "none" {
+            if (ex_style & (WS_EX_LAYERED.0 as i32)) == 0 {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | (WS_EX_LAYERED.0 as i32));
+            }
+            let alpha = (clamped_opacity * 255.0).round().clamp(100.0, 255.0) as u8;
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+        } else if (ex_style & (WS_EX_LAYERED.0 as i32)) != 0 {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style & !(WS_EX_LAYERED.0 as i32));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn apply_native_window_appearance(
+    _window: &tauri::Window,
+    _app_opacity: f32,
+    _backdrop_effect: &str,
+) -> Result<(), String> {
+    Ok(())
+}
+
+#[tauri::command]
+async fn read_git_config_cmd(
+    repo_path: Option<String>,
+    global: bool,
+) -> Result<GitConfigSettings, String> {
+    run_blocking(move || {
+        let p = repo_path.map(PathBuf::from);
+        read_git_config_settings(p.as_deref(), global)
+            .map(|(cfg, _)| cfg)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn write_git_config_cmd(
+    repo_path: Option<String>,
+    global: bool,
+    config: GitConfigSettings,
+) -> Result<MutationResult, String> {
+    run_blocking(move || {
+        let p = repo_path.map(PathBuf::from);
+        write_git_config_settings(p.as_deref(), global, &config).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_pr_detail_cmd(repo_path: String, pr_number: u64) -> Result<PrDetail, String> {
+    run_blocking(move || {
+        get_pr_detail(&PathBuf::from(repo_path), pr_number)
+            .map(|(detail, _)| detail)
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_pr_file_diff_cmd(
+    repo_path: String,
+    pr_number: u64,
+    file_path: String,
+) -> Result<FileDiffResponse, String> {
+    run_blocking(move || {
+        let (diff, command_event) =
+            get_pr_file_diff(&PathBuf::from(repo_path), pr_number, &file_path)
+                .map_err(|e| e.to_string())?;
+        Ok(FileDiffResponse {
+            diff,
+            command_event,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn checkout_pr_cmd(
+    repo_path: String,
+    pr_number: u64,
+    head_ref: String,
+) -> Result<MutationResult, String> {
+    run_blocking(move || {
+        checkout_pr(&PathBuf::from(repo_path), pr_number, &head_ref).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_pr_worktree_cmd(
+    repo_path: String,
+    pr_number: u64,
+    head_ref: String,
+    worktree_path: String,
+) -> Result<MutationResult, String> {
+    run_blocking(move || {
+        open_pr_worktree(
+            &PathBuf::from(repo_path),
+            pr_number,
+            &head_ref,
+            &PathBuf::from(worktree_path),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let initial_settings = load_app_settings_from_disk();
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let raw_win = win.as_ref().window();
+                let _ = apply_native_window_appearance(
+                    &raw_win,
+                    1.0,
+                    &initial_settings.backdrop_effect,
+                );
+            }
             let show_item = MenuItem::with_id(app, "show", "Show gCosmos Observatory", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit gCosmos", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -1178,6 +1419,15 @@ pub fn run() {
             analyze_repo_bloat_cmd,
             fetch_forge_prs_cmd,
             batch_fetch_repos_cmd,
+            settings_load,
+            settings_save,
+            window_set_appearance,
+            read_git_config_cmd,
+            write_git_config_cmd,
+            get_pr_detail_cmd,
+            get_pr_file_diff_cmd,
+            checkout_pr_cmd,
+            open_pr_worktree_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running gCosmos desktop application");

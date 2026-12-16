@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { useAppStore } from "./appStore";
+import { DEFAULT_APP_SETTINGS, useAppStore } from "./appStore";
 import type { GitCommandEvent, GraphLayout, RepoSummary } from "../bridge/types";
+import { stepSnowAccumulation } from "../components/AmbientEffectOverlay";
+import {
+  normalizeProjectKey,
+  resolveEffectiveAppearance,
+} from "../features/settings/themes";
 
 const sampleSummary: RepoSummary = {
   rootPath: "D:\\development\\tCosmos",
@@ -72,6 +77,12 @@ describe("useAppStore", () => {
       expandedCapsuleIds: [],
       zenDiff: false,
       diffViewMode: "unified",
+      settings: DEFAULT_APP_SETTINGS,
+      activeProjectRoot: null,
+      worktreesByProject: {},
+      prsByProject: {},
+      activeTabByProject: {},
+      closedPrNumbersByProject: {},
     });
   });
 
@@ -139,5 +150,110 @@ describe("useAppStore", () => {
     expect(state.exposeOpen).toBe(true);
     expect(state.expandedCapsuleIds).toEqual(["capsule-1-4"]);
     expect(state.dryRunPreview?.outcome.kind).toBe("cleanMerge");
+  });
+
+  it("resolves per-project appearance overrides, Windows path normalization, and worktree inheritance", () => {
+    useAppStore.getState().updateSettings({
+      theme: "gcosmos-obsidian",
+      surfaceOpacity: 0.95,
+      ambientEffect: "none",
+    });
+
+    useAppStore.getState().setProjectAppearance("D:\\development\\tCosmos\\", {
+      themeId: "tokyo-night",
+      accentColor: "#38bdf8",
+      surfaceOpacity: 0.78,
+      ambientEffect: "snowfall",
+    });
+
+    const settings = useAppStore.getState().settings;
+    expect(normalizeProjectKey("D:\\development\\tCosmos\\")).toBe("d:/development/tcosmos");
+
+    // Project itself uses its custom override
+    const projApp = resolveEffectiveAppearance(settings, "d:/development/tCosmos");
+    expect(projApp.theme.id).toBe("tokyo-night");
+    expect(projApp.accentPrimary).toBe("#38bdf8");
+    expect(projApp.surfaceOpacity).toBeCloseTo(0.78, 2);
+    expect(projApp.ambientEffect).toBe("snowfall");
+    expect(projApp.hasProjectOverride).toBe(true);
+
+    // Linked worktree without its own override inherits parent project appearance
+    const wtApp = resolveEffectiveAppearance(
+      settings,
+      "D:\\development\\tCosmos",
+      "D:\\development\\tCosmos-wt"
+    );
+    expect(wtApp.theme.id).toBe("tokyo-night");
+    expect(wtApp.accentPrimary).toBe("#38bdf8");
+
+    // Other project falls back to global settings
+    const otherApp = resolveEffectiveAppearance(settings, "D:\\development\\LocalCosmos");
+    expect(otherApp.theme.id).toBe("gcosmos-obsidian");
+    expect(otherApp.surfaceOpacity).toBeCloseTo(0.95, 2);
+    expect(otherApp.hasProjectOverride).toBe(false);
+  });
+
+  it("switches ambient modes with or without full preset and manages per-project PR and worktree tabs", () => {
+    // Effect-only switch preserves current theme
+    useAppStore.getState().applyAmbientMode("snowfall", false);
+    let st = useAppStore.getState();
+    expect(st.settings.ambientEffect).toBe("snowfall");
+    expect(st.settings.theme).toBe("gcosmos-obsidian");
+
+    // Full preset switch applies Winter Frost + Acrylic + Snowfall
+    useAppStore.getState().applyAmbientMode("snowfall", true);
+    st = useAppStore.getState();
+    expect(st.settings.theme).toBe("winter-frost");
+    expect(st.settings.ambientEffect).toBe("snowfall");
+    expect(st.settings.backdropEffect).toBe("acrylic");
+    expect(st.settings.translucentChrome).toBe(true);
+
+    // Resetting mode preset restores standard defaults
+    useAppStore.getState().applyAmbientMode("none", true);
+    st = useAppStore.getState();
+    expect(st.settings.theme).toBe("gcosmos-obsidian");
+    expect(st.settings.ambientEffect).toBe("none");
+    expect(st.settings.backdropEffect).toBe("none");
+    expect(st.settings.translucentChrome).toBe(false);
+
+    const root = "D:\\development\\gCosmos";
+    useAppStore.getState().setActiveProjectRoot(root);
+    useAppStore.getState().setProjectPrs(root, [
+      {
+        number: 42,
+        title: "Add tabs",
+        state: "OPEN",
+        headRef: "feat/tabs",
+        author: "alice",
+        url: "https://github.com/org/repo/pull/42",
+        checksState: "SUCCESS",
+      },
+    ]);
+    useAppStore.getState().setActiveProjectTab(root, { kind: "pr", number: 42 });
+    st = useAppStore.getState();
+    expect(st.activeTabByProject[normalizeProjectKey(root)]).toEqual({
+      kind: "pr",
+      number: 42,
+    });
+
+    // Closing active PR tab falls back to main tab and records closed number
+    useAppStore.getState().closePrTab(root, 42);
+    st = useAppStore.getState();
+    expect(st.activeTabByProject[normalizeProjectKey(root)]).toEqual({ kind: "main" });
+    expect(st.closedPrNumbersByProject[normalizeProjectKey(root)]).toEqual([42]);
+
+    useAppStore.getState().reopenAllPrTabs(root);
+    expect(useAppStore.getState().closedPrNumbersByProject[normalizeProjectKey(root)]).toEqual([]);
+  });
+
+  it("piles up snowdrift when idle and melts when busy", () => {
+    let accum = 0;
+    for (let i = 0; i < 40; i++) {
+      accum = stepSnowAccumulation(accum, 0, false, 0.1);
+    }
+    expect(accum).toBeGreaterThan(0.15);
+
+    const afterBusy = stepSnowAccumulation(accum, 0.8, true, 0.25);
+    expect(afterBusy).toBeLessThan(accum);
   });
 });

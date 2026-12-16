@@ -473,6 +473,45 @@ pub fn read_image_diff_data(
 pub fn open_external_app(path: &Path, mode: &str) -> Result<String, GitCliError> {
     let target = path.display().to_string();
     match mode {
+        "url" => {
+            if !(target.starts_with("https://") || target.starts_with("http://")) {
+                return Err(GitCliError::CommandFailed {
+                    command: "open url".to_string(),
+                    exit_code: 1,
+                    stderr: "Only http(s) URLs are allowed".to_string(),
+                });
+            }
+            #[cfg(windows)]
+            {
+                Command::new("rundll32.exe")
+                    .args(["url.dll,FileProtocolHandler", &target])
+                    .spawn()
+                    .map_err(|source| GitCliError::Spawn {
+                        program: "rundll32.exe".to_string(),
+                        source,
+                    })?;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                Command::new("open").arg(&target).spawn().map_err(|source| {
+                    GitCliError::Spawn {
+                        program: "open".to_string(),
+                        source,
+                    }
+                })?;
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                Command::new("xdg-open")
+                    .arg(&target)
+                    .spawn()
+                    .map_err(|source| GitCliError::Spawn {
+                        program: "xdg-open".to_string(),
+                        source,
+                    })?;
+            }
+            Ok(format!("Opened {target} in browser"))
+        }
         "explorer" => {
             #[cfg(windows)]
             {
@@ -484,6 +523,23 @@ pub fn open_external_app(path: &Path, mode: &str) -> Result<String, GitCliError>
                 })?;
             }
             Ok(format!("Opened {target} in Explorer"))
+        }
+        "powershell" => {
+            #[cfg(windows)]
+            {
+                Command::new("powershell")
+                    .args([
+                        "-NoExit",
+                        "-Command",
+                        &format!("Set-Location '{}'", target.replace('\'', "''")),
+                    ])
+                    .spawn()
+                    .map_err(|source| GitCliError::Spawn {
+                        program: "powershell".to_string(),
+                        source,
+                    })?;
+            }
+            Ok(format!("Opened PowerShell at {target}"))
         }
         "tcosmos" => {
             let local_tcosmos = Path::new(r"D:\development\tCosmos\windows\target\release\tcosmos-desktop.exe");
@@ -508,7 +564,15 @@ pub fn open_external_app(path: &Path, mode: &str) -> Result<String, GitCliError>
         _ => {
             #[cfg(windows)]
             {
-                let _ = Command::new("wt").args(["-d", &target]).spawn();
+                if Command::new("wt").args(["-d", &target]).spawn().is_err() {
+                    let _ = Command::new("powershell")
+                        .args([
+                            "-NoExit",
+                            "-Command",
+                            &format!("Set-Location '{}'", target.replace('\'', "''")),
+                        ])
+                        .spawn();
+                }
             }
             Ok(format!("Opened terminal at {target}"))
         }

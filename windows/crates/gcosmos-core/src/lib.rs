@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -528,4 +529,158 @@ pub struct ForgePullRequest {
     pub author: String,
     pub url: String,
     pub checks_state: String,
+    #[serde(default)]
+    pub base_ref: String,
+    #[serde(default)]
+    pub is_draft: bool,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    #[serde(default)]
+    pub changed_files: u64,
+    #[serde(default)]
+    pub review_decision: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrCheckItem {
+    pub name: String,
+    pub status: String,
+    pub conclusion: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrDetail {
+    pub pr: ForgePullRequest,
+    pub checks: Vec<PrCheckItem>,
+    pub files: Vec<CommitChangedFile>,
+}
+
+// ============================================================================
+// Settings & Git Configuration Contracts
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GitConfigSettings {
+    pub scope: String,
+    pub user_name: Option<String>,
+    pub user_email: Option<String>,
+    pub default_branch: Option<String>,
+    pub pull_rebase: Option<String>,
+    pub fetch_prune: Option<String>,
+    pub core_autocrlf: Option<String>,
+    pub commit_gpgsign: Option<String>,
+    pub push_auto_setup_remote: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAppearanceOverride {
+    #[serde(default)]
+    pub theme_id: Option<String>,
+    #[serde(default)]
+    pub accent_color: Option<String>,
+    #[serde(default)]
+    pub surface_opacity: Option<f32>,
+    #[serde(default)]
+    pub ambient_effect: Option<String>,
+    #[serde(default)]
+    pub ambient_effect_intensity: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub theme: String,
+    pub accent_color: Option<String>,
+    pub surface_opacity: f32,
+    pub backdrop_effect: String,
+    pub translucent_chrome: bool,
+    pub ambient_effect: String,
+    pub ambient_effect_intensity: f32,
+    pub mono_font_size: u16,
+    pub workspace_path: String,
+    pub commit_limit: usize,
+    pub auto_load_prs_and_worktrees: bool,
+    pub auto_fetch_minutes: u32,
+    pub default_pull_rebase: bool,
+    pub default_diff_mode: String,
+    pub preferred_terminal: String,
+    pub sidebar_collapsed: bool,
+    pub project_appearances: BTreeMap<String, ProjectAppearanceOverride>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "gcosmos-obsidian".to_string(),
+            accent_color: None,
+            surface_opacity: 1.0,
+            backdrop_effect: "none".to_string(),
+            translucent_chrome: false,
+            ambient_effect: "none".to_string(),
+            ambient_effect_intensity: 0.55,
+            mono_font_size: 12,
+            workspace_path: r"D:\development".to_string(),
+            commit_limit: 300,
+            auto_load_prs_and_worktrees: true,
+            auto_fetch_minutes: 0,
+            default_pull_rebase: false,
+            default_diff_mode: "unified".to_string(),
+            preferred_terminal: "tcosmos".to_string(),
+            sidebar_collapsed: false,
+            project_appearances: BTreeMap::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_settings_defaults_and_project_overrides_round_trip() {
+        let from_empty: AppSettings = serde_json::from_str("{}").expect("deserialize empty json");
+        assert_eq!(from_empty.theme, "gcosmos-obsidian");
+        assert_eq!(from_empty.surface_opacity, 1.0);
+        assert_eq!(from_empty.backdrop_effect, "none");
+        assert!(!from_empty.translucent_chrome);
+        assert_eq!(from_empty.ambient_effect, "none");
+        assert!((from_empty.ambient_effect_intensity - 0.55).abs() < 1e-5);
+        assert_eq!(from_empty.mono_font_size, 12);
+        assert_eq!(from_empty.workspace_path, r"D:\development");
+        assert_eq!(from_empty.commit_limit, 300);
+        assert!(from_empty.auto_load_prs_and_worktrees);
+        assert_eq!(from_empty.auto_fetch_minutes, 0);
+        assert!(!from_empty.default_pull_rebase);
+        assert_eq!(from_empty.default_diff_mode, "unified");
+        assert_eq!(from_empty.preferred_terminal, "tcosmos");
+        assert!(!from_empty.sidebar_collapsed);
+        assert!(from_empty.project_appearances.is_empty());
+
+        let mut settings = from_empty;
+        settings.theme = "winter-frost".to_string();
+        settings.ambient_effect = "snowfall".to_string();
+        settings.project_appearances.insert(
+            "d:/development/tcosmos".to_string(),
+            ProjectAppearanceOverride {
+                theme_id: Some("tokyo-night".to_string()),
+                accent_color: Some("#38bdf8".to_string()),
+                surface_opacity: Some(0.85),
+                ambient_effect: Some("snowfall".to_string()),
+                ambient_effect_intensity: Some(0.7),
+            },
+        );
+        let serialized = serde_json::to_string(&settings).expect("serialize settings");
+        let round_tripped: AppSettings = serde_json::from_str(&serialized).expect("round trip");
+        assert_eq!(round_tripped, settings);
+    }
 }

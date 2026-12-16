@@ -34,14 +34,18 @@ import {
 export function OrbitStudio({
   repoPath,
   loading,
+  preferredTerminal = "tcosmos",
   onSwitchRepo,
+  onWorktreesChanged,
   onAfterMutation,
   onToast,
   onError,
 }: {
   repoPath: string;
   loading: boolean;
+  preferredTerminal?: "tcosmos" | "terminal" | "powershell";
   onSwitchRepo: (path: string) => void;
+  onWorktreesChanged?: (worktrees: WorktreeInfo[]) => void;
   onAfterMutation: (msg: string) => Promise<void>;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
@@ -64,13 +68,14 @@ export function OrbitStudio({
         inspectLfs(repoPath),
       ]);
       setWorktrees(wts);
+      onWorktreesChanged?.(wts);
       setStacks(st);
       setSubmodules(subs);
       setLfs(lfsInfo);
     } catch (e) {
       onError(String(e));
     }
-  }, [onError, repoPath]);
+  }, [onError, onWorktreesChanged, repoPath]);
 
   useEffect(() => {
     void refreshAll();
@@ -155,8 +160,8 @@ export function OrbitStudio({
                   </button>
                   <button
                     className="btn-icon"
-                    title="Open in tCosmos / Terminal"
-                    onClick={() => void openExternalApp(wt.path, "tcosmos").then(onToast)}
+                    title="Open in Terminal"
+                    onClick={() => void openExternalApp(wt.path, preferredTerminal).then(onToast)}
                   >
                     <Terminal size={12} color="#38BDF8" />
                   </button>
