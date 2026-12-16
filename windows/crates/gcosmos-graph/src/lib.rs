@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use gcosmos_core::{CommitNode, GraphEdge, GraphLayout, GraphRow};
+use gcosmos_core::{CommitNode, GraphEdge, GraphLayout, GraphRow, MacroCapsule};
 
 /// Computes deterministic subway-rail lane coordinates and parent edges
 /// for an ordered commit slice (newest-first topological/time order).
@@ -159,6 +159,80 @@ pub fn layout_commits(commits: &[CommitNode]) -> GraphLayout {
     GraphLayout { rows, max_lanes }
 }
 
+/// Groups consecutive linear, unreferenced commits (>= 3 rows) on the same lane
+/// into collapsible Macro Orbit Feature Capsules while preserving forks, merges, and refs.
+pub fn compute_macro_capsules(layout: &GraphLayout) -> Vec<MacroCapsule> {
+    if layout.rows.len() < 3 {
+        return Vec::new();
+    }
+
+    let mut incoming_counts: Vec<usize> = vec![0; layout.rows.len()];
+    for row in &layout.rows {
+        for edge in &row.edges {
+            if let Some(cnt) = incoming_counts.get_mut(edge.to_row) {
+                *cnt += 1;
+            }
+        }
+    }
+
+    let mut capsules = Vec::new();
+    let mut i = 0;
+
+    while i < layout.rows.len() {
+        let start_row = &layout.rows[i];
+        let is_collapsible = |idx: usize| -> bool {
+            let r = &layout.rows[idx];
+            r.commit.parents.len() == 1
+                && r.commit.refs.is_empty()
+                && incoming_counts[idx] <= 1
+        };
+
+        if !is_collapsible(i) {
+            i += 1;
+            continue;
+        }
+
+        let target_lane = start_row.lane;
+        let mut end = i;
+        while end + 1 < layout.rows.len()
+            && layout.rows[end + 1].lane == target_lane
+            && is_collapsible(end + 1)
+        {
+            end += 1;
+        }
+
+        let count = end - i + 1;
+        if count >= 3 {
+            let mut seen_authors = HashSet::new();
+            let mut authors = Vec::new();
+            for idx in i..=end {
+                let author = &layout.rows[idx].commit.author_name;
+                if seen_authors.insert(author.clone()) {
+                    authors.push(author.clone());
+                }
+            }
+            let head_oid = layout.rows[i].commit.oid.clone();
+            let tail_oid = layout.rows[end].commit.oid.clone();
+            let summary_hint = layout.rows[i].commit.summary.clone();
+
+            capsules.push(MacroCapsule {
+                id: format!("capsule-{i}-{end}"),
+                count,
+                head_oid,
+                tail_oid,
+                start_row: i,
+                end_row: end,
+                authors,
+                summary_hint,
+            });
+        }
+
+        i = end + 1;
+    }
+
+    capsules
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +291,26 @@ mod tests {
         assert_eq!(layout.rows[0].edges[1].to_lane, 1);
         assert_eq!(layout.rows[1].lane, 1);
         assert_eq!(layout.rows[2].lane, 0);
+    }
+
+    #[test]
+    fn macro_capsules_collapse_linear_runs_and_preserve_refs_and_merges() {
+        let mut head = commit("c6", &["c5"]);
+        head.refs = vec!["HEAD".to_string(), "main".to_string()];
+
+        let commits = vec![
+            head,
+            commit("c5", &["c4"]),
+            commit("c4", &["c3"]),
+            commit("c3", &["c2"]),
+            commit("c2", &["c1"]),
+            commit("c1", &[]),
+        ];
+        let layout = layout_commits(&commits);
+        let capsules = compute_macro_capsules(&layout);
+        assert_eq!(capsules.len(), 1);
+        assert_eq!(capsules[0].start_row, 1);
+        assert_eq!(capsules[0].end_row, 4);
+        assert_eq!(capsules[0].count, 4);
     }
 }

@@ -40,7 +40,8 @@ body,
 
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
   font-size: inherit;
   color: inherit;
@@ -61,17 +62,17 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 14px;
+  padding: 0 12px;
   background: rgba(16, 22, 37, 0.92);
   border-bottom: 1px solid var(--border-subtle);
-  gap: 12px;
+  gap: 10px;
 }
 
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 185px;
+  gap: 9px;
+  min-width: 165px;
 }
 
 .brand-title {
@@ -86,16 +87,44 @@ select {
   font-weight: 600;
 }
 
+.mode-tabs {
+  display: inline-flex;
+  background: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.mode-tab.active {
+  background: rgba(251, 146, 60, 0.18);
+  color: var(--accent-coral);
+}
+
 .repo-bar {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
-  max-width: 680px;
+  gap: 6px;
+  max-width: 460px;
 }
 
 .repo-input {
-  flex: 1;
+  width: 100%;
   background: var(--bg-obsidian);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -113,14 +142,15 @@ select {
 .btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
+  gap: 5px;
+  padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-primary);
   cursor: pointer;
   font-weight: 500;
+  white-space: nowrap;
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 
@@ -145,11 +175,60 @@ select {
   filter: brightness(1.07);
 }
 
+.btn-active {
+  border-color: var(--accent-coral);
+  background: rgba(251, 146, 60, 0.15);
+  color: var(--accent-coral);
+}
+
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.btn-icon:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.btn-icon.danger:hover {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.16);
+}
+
+.chip-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-obsidian);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.chip-btn:hover {
+  border-color: var(--accent-coral);
+  color: var(--accent-coral);
+}
+
 .main-workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 270px 1fr 340px;
+  grid-template-columns: 265px 1fr 410px;
   min-height: 0;
+}
+
+.main-workspace.zen-inspector {
+  grid-template-columns: 1fr;
 }
 
 .sidebar,
@@ -207,6 +286,19 @@ select {
   background: rgba(251, 146, 60, 0.14);
   color: var(--accent-coral);
   font-weight: 600;
+}
+
+.file-label {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.muted-empty {
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 4px 6px;
 }
 
 .badge {
@@ -294,6 +386,215 @@ select {
   font-family: var(--font-mono);
 }
 
+/* Staging Workbench */
+.staging-workbench {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  min-height: 0;
+}
+
+.staging-workbench.zen-mode {
+  grid-template-columns: 1fr;
+}
+
+.staging-left {
+  background: rgba(16, 22, 37, 0.78);
+  border-right: 1px solid var(--border-subtle);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.staging-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 90px;
+  max-height: 32%;
+}
+
+.staging-file-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.commit-composer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.staging-diff-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Diff Viewer */
+.diff-viewer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #0a0e18;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.diff-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: rgba(16, 22, 37, 0.85);
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 8px;
+}
+
+.diff-scroll {
+  flex: 1;
+  overflow: auto;
+  user-select: text;
+}
+
+.diff-empty {
+  padding: 28px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.diff-hunk {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.diff-hunk-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: rgba(56, 189, 248, 0.08);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.14);
+}
+
+.diff-lines {
+  display: flex;
+  flex-direction: column;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 20px 44px 44px 16px 1fr;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 1.55;
+  padding-right: 10px;
+}
+
+.diff-line:hover {
+  filter: brightness(1.12);
+}
+
+.diff-line-added {
+  background: rgba(52, 211, 153, 0.1);
+}
+
+.diff-line-removed {
+  background: rgba(244, 63, 94, 0.11);
+}
+
+.diff-line-empty {
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.diff-line-selected {
+  outline: 1px solid rgba(251, 146, 60, 0.65);
+  background: rgba(251, 146, 60, 0.16);
+}
+
+.diff-gutter {
+  text-align: center;
+  color: var(--accent-coral);
+  font-size: 11px;
+}
+
+.diff-lineno {
+  text-align: right;
+  padding-right: 8px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.diff-sign {
+  text-align: center;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.diff-code {
+  white-space: pre;
+}
+
+.diff-word-add {
+  background: rgba(52, 211, 153, 0.28);
+  border-radius: 3px;
+}
+
+.diff-word-del {
+  background: rgba(244, 63, 94, 0.3);
+  border-radius: 3px;
+}
+
+.diff-split-grid {
+  display: flex;
+  flex-direction: column;
+}
+
+.diff-split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.diff-split-cell {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  font-size: 12px;
+  line-height: 1.55;
+  border-right: 1px solid var(--border-subtle);
+  padding-right: 8px;
+  overflow: hidden;
+}
+
+/* Syntax Token Colors */
+.tok-keyword {
+  color: #c084fc;
+}
+
+.tok-string {
+  color: #86efac;
+}
+
+.tok-comment {
+  color: #64748b;
+  font-style: italic;
+}
+
+.tok-number {
+  color: #fbbf24;
+}
+
+.tok-type {
+  color: #38bdf8;
+}
+
+/* Command Tape */
 .command-tape {
   border-top: 1px solid var(--border-subtle);
   background: #0c111e;
@@ -357,12 +658,271 @@ select {
   gap: 10px;
 }
 
+.palette-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .error-banner {
-  margin: 10px 14px 0;
+  margin: 8px 12px 0;
   padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid rgba(244, 63, 94, 0.4);
   background: rgba(244, 63, 94, 0.12);
   color: #fecdd3;
   font-size: 12px;
+}
+
+.toast {
+  position: fixed;
+  right: 16px;
+  bottom: 42px;
+  z-index: 60;
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(16, 22, 37, 0.96);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  font-size: 12px;
+}
+
+.toast-success {
+  border-color: rgba(52, 211, 153, 0.5);
+  color: var(--accent-emerald);
+}
+
+.toast-error {
+  border-color: rgba(244, 63, 94, 0.5);
+  color: #fda4af;
+}
+
+/* Phase 3: Ghost Preview HUD, Capsules, Smart Staging Lanes */
+.graph-capsule-row {
+  background: rgba(168, 85, 247, 0.08);
+  border-bottom: 1px dashed rgba(168, 85, 247, 0.28);
+}
+
+.graph-capsule-row:hover {
+  background: rgba(168, 85, 247, 0.16);
+}
+
+.graph-row.ghost-target {
+  background: rgba(168, 85, 247, 0.22);
+  outline: 1px dashed #a855f7;
+}
+
+.ghost-hud {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: rgba(168, 85, 247, 0.14);
+  border-bottom: 1px solid rgba(168, 85, 247, 0.35);
+  font-size: 12px;
+}
+
+.lanes-strip {
+  padding: 10px 12px;
+  background: rgba(16, 22, 37, 0.65);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lanes-strip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.lanes-grid {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.lane-card {
+  min-width: 245px;
+  flex: 1;
+  background: rgba(9, 13, 22, 0.78);
+  border: 1px solid var(--border-subtle);
+  border-top: 3px solid var(--accent-coral);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.lane-card.drag-over {
+  border-color: var(--accent-coral);
+  background: rgba(251, 146, 60, 0.12);
+}
+
+.lane-card.lane-quarantine {
+  background: rgba(251, 191, 36, 0.05);
+}
+
+.lane-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 24px;
+}
+
+.lane-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: rgba(29, 40, 66, 0.85);
+  border: 1px solid var(--border-subtle);
+}
+
+.chip-x {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.chip-x:hover {
+  color: #fda4af;
+}
+
+.lane-select {
+  background: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 1px 4px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+/* Phase 4-6: Conflicts, Rebase, Worktree Orbit, Archaeology */
+.op-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  background: rgba(244, 63, 94, 0.16);
+  border-bottom: 1px solid rgba(244, 63, 94, 0.45);
+  color: #fecdd3;
+  font-size: 12px;
+}
+
+.conflict-clean {
+  margin: 0;
+  padding: 8px 12px;
+  background: rgba(16, 22, 37, 0.55);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-x: auto;
+}
+
+.conflict-card {
+  border: 1px solid rgba(251, 146, 60, 0.4);
+  border-radius: 10px;
+  background: rgba(16, 22, 37, 0.85);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conflict-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.conflict-columns {
+  display: grid;
+  gap: 8px;
+}
+
+.conflict-columns.two-col {
+  grid-template-columns: 1fr 1fr;
+}
+
+.conflict-columns.three-col {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+.conflict-col {
+  background: var(--bg-obsidian);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.conflict-col pre {
+  margin: 0;
+  padding: 8px;
+  font-size: 12px;
+  overflow-x: auto;
+}
+
+.conflict-col-title {
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.conflict-ours .conflict-col-title {
+  background: rgba(251, 146, 60, 0.14);
+  color: var(--accent-coral);
+}
+
+.conflict-base .conflict-col-title {
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--accent-sky);
+}
+
+.conflict-theirs .conflict-col-title {
+  background: rgba(168, 85, 247, 0.16);
+  color: #d8b4fe;
+}
+
+.rebase-card {
+  cursor: grab;
+  transition: opacity 0.14s ease;
+}
+
+.rebase-card.rebase-dropped {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.orbit-grid {
+  flex: 1;
+  padding: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
 }

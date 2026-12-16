@@ -2,16 +2,18 @@
 resolver = "2"
 members = [
     "crates/gcosmos-core",
+    "crates/gcosmos-diff",
     "crates/gcosmos-git-read",
     "crates/gcosmos-git-cli",
     "crates/gcosmos-graph",
+    "crates/gcosmos-snapshot",
     "crates/gcosmos-diagnostics",
     "crates/gcosmos-probe",
     "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["gCosmos Contributors"]
@@ -26,7 +28,9 @@ clap = { version = "4.5", features = ["derive"] }
 gix = { version = "0.90", default-features = false, features = ["comfort", "basic", "extras", "auto-chain-error", "sha1"] }
 
 gcosmos-core = { path = "crates/gcosmos-core" }
+gcosmos-diff = { path = "crates/gcosmos-diff" }
 gcosmos-git-read = { path = "crates/gcosmos-git-read" }
 gcosmos-git-cli = { path = "crates/gcosmos-git-cli" }
 gcosmos-graph = { path = "crates/gcosmos-graph" }
+gcosmos-snapshot = { path = "crates/gcosmos-snapshot" }
 gcosmos-diagnostics = { path = "crates/gcosmos-diagnostics" }

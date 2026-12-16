@@ -125,14 +125,286 @@ export interface DoctorReport {
   checks: DoctorCheck[];
 }
 
+export type DiffLineKind = "context" | "added" | "removed";
+
+export interface WordSpan {
+  start: number;
+  end: number;
+  emphasized: boolean;
+}
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  oldLineNo: number | null;
+  newLineNo: number | null;
+  content: string;
+  spans: WordSpan[];
+}
+
+export interface DiffHunk {
+  index: number;
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: DiffLine[];
+}
+
+export interface FileDiff {
+  path: string;
+  oldPath: string | null;
+  isBinary: boolean;
+  staged: boolean;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+  rawPatch: string;
+}
+
+export interface CommitChangedFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface CommitDetail {
+  commit: CommitNode;
+  body: string;
+  files: CommitChangedFile[];
+}
+
+export interface StashEntry {
+  index: number;
+  reference: string;
+  message: string;
+  oid: string;
+}
+
+export interface MutationResult {
+  ok: boolean;
+  summary: string;
+  commandEvent: GitCommandEvent;
+}
+
+export type ZoomOrbit = "macro" | "standard" | "micro";
+
+export interface MacroCapsule {
+  id: string;
+  count: number;
+  headOid: string;
+  tailOid: string;
+  startRow: number;
+  endRow: number;
+  authors: string[];
+  summaryHint: string;
+}
+
+export type StagingLaneKind = "bucket" | "quarantine";
+
+export interface StagingLane {
+  id: string;
+  name: string;
+  kind: StagingLaneKind;
+  color: string;
+  draftSummary: string;
+  draftBody: string;
+  files: string[];
+}
+
+export interface SnapshotEntry {
+  id: string;
+  timestampUtc: string;
+  actionLabel: string;
+  headRef: string | null;
+  headOid: string | null;
+  worktreeTreeOid: string | null;
+  snapshotRef: string | null;
+  dirtyCount: number;
+}
+
+// Phase 4
+export type ActiveOperation = "none" | "merge" | "rebase" | "cherryPick" | "revert";
+
+export interface ConflictBlameHint {
+  shortOid: string;
+  author: string;
+  relativeTime: string;
+  summary: string;
+}
+
+export type ConflictSegment =
+  | { kind: "clean"; text: string }
+  | {
+      kind: "conflict";
+      id: string;
+      startLine: number;
+      oursLabel: string;
+      theirsLabel: string;
+      oursLines: string;
+      baseLines: string | null;
+      theirsLines: string;
+      trivialSuggestion: string | null;
+    };
+
+export interface ConflictFileDetail {
+  path: string;
+  segments: ConflictSegment[];
+  conflictCount: number;
+  oursBlame: ConflictBlameHint | null;
+  theirsBlame: ConflictBlameHint | null;
+}
+
+export interface ConflictDetailResponse {
+  detail: ConflictFileDetail;
+  commandEvent: GitCommandEvent;
+}
+
+export type RebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
+
+export interface RebasePlanItem {
+  oid: string;
+  shortOid: string;
+  authorName: string;
+  summary: string;
+  action: RebaseAction;
+  newMessage: string | null;
+}
+
+export interface AbsorbSuggestion {
+  filePath: string;
+  hunkIndex: number;
+  hunkHeader: string;
+  targetOid: string;
+  targetShortOid: string;
+  targetSummary: string;
+}
+
+// Phase 5
+export interface WorktreeInfo {
+  path: string;
+  headOid: string;
+  branch: string | null;
+  isMain: boolean;
+  isDetached: boolean;
+  isPrunable: boolean;
+}
+
+export interface StackBranchNode {
+  name: string;
+  parentBranch: string | null;
+  aheadOfParent: number;
+  isHead: boolean;
+}
+
+export interface SubmoduleInfo {
+  path: string;
+  oid: string;
+  status: string;
+  describe: string;
+}
+
+export interface LfsStatusInfo {
+  installed: boolean;
+  version: string | null;
+  trackedPatterns: string[];
+  trackedFilesCount: number;
+}
+
+export interface ImageDiffData {
+  path: string;
+  mimeType: string;
+  oldDataUrl: string | null;
+  newDataUrl: string | null;
+}
+
+// Phase 6
+export interface BisectState {
+  active: boolean;
+  currentOid: string | null;
+  logLines: string[];
+}
+
+export interface FileHistoryEntry {
+  oid: string;
+  shortOid: string;
+  author: string;
+  timestampEpoch: number;
+  summary: string;
+}
+
+export interface BlameLine {
+  lineNo: number;
+  shortOid: string;
+  author: string;
+  timestampEpoch: number;
+  summary: string;
+  content: string;
+}
+
+export interface PickaxeHit {
+  oid: string;
+  shortOid: string;
+  author: string;
+  timestampEpoch: number;
+  summary: string;
+}
+
+export interface IgnoreRuleMatch {
+  path: string;
+  ignored: boolean;
+  sourceFile: string | null;
+  lineNo: number | null;
+  pattern: string | null;
+}
+
+export interface BloatObject {
+  oid: string;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface ForgePullRequest {
+  number: number;
+  title: string;
+  state: string;
+  headRef: string;
+  author: string;
+  url: string;
+  checksState: string;
+}
+
+export interface BatchFetchEntry {
+  repoPath: string;
+  ok: boolean;
+  message: string;
+}
+
 export interface RepoObservatoryPayload {
   summary: RepoSummary;
   layout: GraphLayout;
+  macroCapsules: MacroCapsule[];
   workingTree: WorkingTreeFile[];
+  stashes: StashEntry[];
+  lanes: StagingLane[];
+  snapshots: SnapshotEntry[];
+  activeOperation: ActiveOperation;
+  conflictedFiles: string[];
   commandEvents: GitCommandEvent[];
 }
 
 export interface DryRunResponse {
   preview: DryRunPreview;
+  commandEvent: GitCommandEvent;
+}
+
+export interface FileDiffResponse {
+  diff: FileDiff;
+  commandEvent: GitCommandEvent;
+}
+
+export interface CommitDetailResponse {
+  detail: CommitDetail;
   commandEvent: GitCommandEvent;
 }

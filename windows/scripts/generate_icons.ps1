@@ -30,103 +30,87 @@ function Render-GCosmosIcon {
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
 
     $s = [float]$Size
+    $p = { param([float]$v) return $v * 0.01 * $s }
 
-    # 1. Rounded Dark-Navy Card (#121726) with Solar Coral Border (#F97316)
-    $margin = $s * 0.0625
-    $cardSize = $s - ($margin * 2)
-    $radius = $s * 0.203
+    # 1. Rounded dark-navy card (#121726) with Solar Coral-Orange border (#EA580C @ 82%)
+    $margin = & $p 6.0
+    $cardSize = & $p 88.0
+    $radius = & $p 22.0
     $cardPath = New-RoundedRectPath -x $margin -y $margin -w $cardSize -h $cardSize -r $radius
 
     $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 18, 23, 38))
     $g.FillPath($bgBrush, $cardPath)
 
-    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(220, 249, 115, 22), [Math]::Max(1.2, $s * 0.02))
+    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(209, 234, 88, 12), [Math]::Max(1.5, (& $p 2.0)))
     $g.DrawPath($borderPen, $cardPath)
 
-    # Horizontal Equatorial Disc (0 deg) centered at (s*0.5, s*0.523)
-    $ringX = $s * 0.1015
-    $ringY = $s * 0.406
-    $ringW = $s * 0.797
-    $ringH = $s * 0.234
-    $ringRect = New-Object System.Drawing.RectangleF($ringX, $ringY, $ringW, $ringH)
+    # 2. Horizontal Solar Amber orbital ring (0 deg, strictly BEHIND planet core)
+    $ringX = & $p 12.0
+    $ringY = & $p 36.0
+    $ringW = & $p 76.0
+    $ringH = & $p 28.0
+    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 251, 191, 36), [Math]::Max(2.0, (& $p 4.5)))
+    $g.DrawEllipse($ringPen, $ringX, $ringY, $ringW, $ringH)
 
-    # 2. Back arc behind planet core (180..360 deg in GDI+ Y-down = top arc)
-    $backBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.PointF($ringX, $ringY)),
-        (New-Object System.Drawing.PointF(($ringX + $ringW), $ringY)),
-        [System.Drawing.Color]::FromArgb(100, 251, 146, 60),
-        [System.Drawing.Color]::FromArgb(100, 168, 85, 247)
-    )
-    $backPen = New-Object System.Drawing.Pen($backBrush, [Math]::Max(1.4, $s * 0.039))
-    $backPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $backPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $g.DrawArc($backPen, $ringRect, 180.0, 180.0)
-
-    # 3. Planet Core Halo (#3B234A -> #121726) + Coral Ring
-    $coreR = $s * 0.218
+    # 3. Planet core with radial halo (#5C2410 -> #141A29) + Solar Coral-Orange ring (#EA580C)
+    $coreR = & $p 22.0
     $coreX = ($s * 0.5) - $coreR
-    $coreY = ($s * 0.492) - $coreR
+    $coreY = ($s * 0.5) - $coreR
     $coreD = $coreR * 2.0
 
     $corePath = New-Object System.Drawing.Drawing2D.GraphicsPath
     $corePath.AddEllipse($coreX, $coreY, $coreD, $coreD)
     $pgb = New-Object System.Drawing.Drawing2D.PathGradientBrush($corePath)
-    $pgb.CenterPoint = New-Object System.Drawing.PointF(($s * 0.46), ($s * 0.40))
-    $pgb.CenterColor = [System.Drawing.Color]::FromArgb(255, 59, 35, 74)
-    $pgb.SurroundColors = @([System.Drawing.Color]::FromArgb(255, 18, 23, 38))
+    $pgb.CenterPoint = New-Object System.Drawing.PointF((& $p 50.0), (& $p 45.0))
+    $pgb.CenterColor = [System.Drawing.Color]::FromArgb(255, 92, 36, 16)
+    $pgb.SurroundColors = @([System.Drawing.Color]::FromArgb(255, 20, 26, 41))
     $g.FillPath($pgb, $corePath)
 
-    $corePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 251, 146, 60), [Math]::Max(1.0, $s * 0.016))
+    $corePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 234, 88, 12), [Math]::Max(2.0, (& $p 5.0)))
     $g.DrawEllipse($corePen, $coreX, $coreY, $coreD, $coreD)
 
-    # 4. Observatory "g" Glyph
-    $fontSize = $s * 0.32
-    $font = New-Object System.Drawing.Font("Segoe UI", $fontSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-    $sf = New-Object System.Drawing.StringFormat
-    $sf.Alignment = [System.Drawing.StringAlignment]::Center
-    $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-    $textBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 255, 247, 237))
-    $textRect = New-Object System.Drawing.RectangleF(0, ($s * -0.045), $s, $s)
-    $g.DrawString("g", $font, $textBrush, $textRect, $sf)
+    # 4. Custom vector Observatory 'g' glyph (#F0F9FF) with even-odd counter
+    $gPath = New-Object System.Drawing.Drawing2D.GraphicsPath([System.Drawing.Drawing2D.FillMode]::Alternate)
+    $gPath.StartFigure()
+    $gPath.AddLine((& $p 55.5), (& $p 38.2), (& $p 55.5), (& $p 54.4))
+    $gPath.AddBezier((& $p 55.5), (& $p 54.4), (& $p 55.5), (& $p 59.8), (& $p 51.8), (& $p 63.4), (& $p 46.2), (& $p 63.4))
+    $gPath.AddBezier((& $p 46.2), (& $p 63.4), (& $p 43.3), (& $p 63.4), (& $p 41.0), (& $p 62.6), (& $p 39.3), (& $p 61.3))
+    $gPath.AddLine((& $p 39.3), (& $p 61.3), (& $p 40.9), (& $p 58.2))
+    $gPath.AddBezier((& $p 40.9), (& $p 58.2), (& $p 42.3), (& $p 59.2), (& $p 44.1), (& $p 59.8), (& $p 46.2), (& $p 59.8))
+    $gPath.AddBezier((& $p 46.2), (& $p 59.8), (& $p 49.7), (& $p 59.8), (& $p 51.7), (& $p 57.7), (& $p 51.7), (& $p 54.2))
+    $gPath.AddLine((& $p 51.7), (& $p 54.2), (& $p 51.7), (& $p 53.6))
+    $gPath.AddBezier((& $p 51.7), (& $p 53.6), (& $p 50.3), (& $p 54.7), (& $p 48.4), (& $p 55.3), (& $p 46.2), (& $p 55.3))
+    $gPath.AddBezier((& $p 46.2), (& $p 55.3), (& $p 41.2), (& $p 55.3), (& $p 37.5), (& $p 51.5), (& $p 37.5), (& $p 46.5))
+    $gPath.AddBezier((& $p 37.5), (& $p 46.5), (& $p 37.5), (& $p 41.5), (& $p 41.2), (& $p 37.7), (& $p 46.2), (& $p 37.7))
+    $gPath.AddBezier((& $p 46.2), (& $p 37.7), (& $p 48.4), (& $p 37.7), (& $p 50.3), (& $p 38.3), (& $p 51.7), (& $p 39.4))
+    $gPath.AddLine((& $p 51.7), (& $p 39.4), (& $p 51.7), (& $p 38.2))
+    $gPath.CloseFigure()
 
-    # 5. Front equatorial arc sweeping across lower foreground (0..180 deg in GDI+ Y-down = bottom arc)
-    $frontBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.PointF($ringX, $ringY)),
-        (New-Object System.Drawing.PointF(($ringX + $ringW), $ringY)),
-        [System.Drawing.Color]::FromArgb(255, 251, 146, 60),
-        [System.Drawing.Color]::FromArgb(255, 168, 85, 247)
-    )
-    $frontPen = New-Object System.Drawing.Pen($frontBrush, [Math]::Max(1.8, $s * 0.047))
-    $frontPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $frontPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-    $g.DrawArc($frontPen, $ringRect, 0.0, 180.0)
+    $gPath.AddEllipse((& $p 41.3), (& $p 41.5), (& $p 10.2), (& $p 10.0))
 
-    # 6. Horizon Orbital Graph Node Dots (Cosmic Violet right, Solar Amber left)
-    $horizonY = $s * 0.523
-    $dot1R = [Math]::Max(1.8, $s * 0.043)
-    $dot1X = ($s * 0.891) - $dot1R
-    $dot1Y = $horizonY - $dot1R
-    $violetBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 168, 85, 247))
-    $dotOutlinePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 18, 23, 38), [Math]::Max(1.0, $s * 0.012))
-    $g.FillEllipse($violetBrush, $dot1X, $dot1Y, $dot1R * 2, $dot1R * 2)
-    $g.DrawEllipse($dotOutlinePen, $dot1X, $dot1Y, $dot1R * 2, $dot1R * 2)
+    $glyphBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 240, 249, 255))
+    $g.FillPath($glyphBrush, $gPath)
 
-    $dot2R = [Math]::Max(1.3, $s * 0.031)
-    $dot2X = ($s * 0.109) - $dot2R
-    $dot2Y = $horizonY - $dot2R
-    $amberBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 251, 146, 60))
-    $g.FillEllipse($amberBrush, $dot2X, $dot2Y, $dot2R * 2, $dot2R * 2)
-    $g.DrawEllipse($dotOutlinePen, $dot2X, $dot2Y, $dot2R * 2, $dot2R * 2)
+    # 5. Glowing Solar Amber orbital node + soft halo
+    $nodeCx = & $p 59.6
+    $nodeCy = & $p 40.8
 
-    $dotOutlinePen.Dispose(); $amberBrush.Dispose(); $violetBrush.Dispose()
-    $frontPen.Dispose(); $frontBrush.Dispose()
-    $textBrush.Dispose(); $sf.Dispose(); $font.Dispose()
+    $haloR = [Math]::Max(2.2, (& $p 4.4))
+    $haloBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(56, 251, 191, 36))
+    $g.FillEllipse($haloBrush, ($nodeCx - $haloR), ($nodeCy - $haloR), ($haloR * 2.0), ($haloR * 2.0))
+
+    $nodeR = [Math]::Max(1.4, (& $p 2.5))
+    $nodeBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 251, 191, 36))
+    $g.FillEllipse($nodeBrush, ($nodeCx - $nodeR), ($nodeCy - $nodeR), ($nodeR * 2.0), ($nodeR * 2.0))
+
+    $nodeBrush.Dispose(); $haloBrush.Dispose()
+    $glyphBrush.Dispose(); $gPath.Dispose()
     $corePen.Dispose(); $pgb.Dispose(); $corePath.Dispose()
-    $backPen.Dispose(); $backBrush.Dispose()
+    $ringPen.Dispose()
     $borderPen.Dispose(); $bgBrush.Dispose(); $cardPath.Dispose()
     $g.Dispose()
 
@@ -187,7 +171,7 @@ function Save-MultiSizeIco {
 
 Save-PngIcon -Size 32 -Path (Join-Path $OutDir "32x32.png")
 Save-PngIcon -Size 128 -Path (Join-Path $OutDir "128x128.png")
-Save-PngIcon -Size 256 -Path (Join-Path $OutDir "icon.png")
+Save-PngIcon -Size 512 -Path (Join-Path $OutDir "icon.png")
 Save-MultiSizeIco -Sizes @(32, 48, 128, 256) -Path (Join-Path $OutDir "icon.ico")
 
 Get-ChildItem $OutDir | Select-Object Name, Length

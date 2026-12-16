@@ -2,12 +2,32 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-16
+
+### Brand & Suite Alignment
+- Aligned the Observatory `g` icon across SVG, React `BrandLogo`, Windows `.ico`/`.png`, and macOS `.iconset` scripts with `LocalCosmos` and `tCosmos` (horizontal `0°` Solar Amber orbital ring strictly behind the planet core and `#EA580C` Solar Coral-Orange core ring).
+
+### Phase 1 & 2 — Visual Diff, Partial Staging & Daily Git Mastery
+- Added `gcosmos-diff` crate with unified diff parsing, intra-line word-emphasis spans, untracked text/binary synthesis, single-hunk patches, and line-level partial patch synthesis.
+- Implemented Unified & Split side-by-side `DiffViewer` with syntax highlighting, Zen Diff Zoom (`Ctrl+Shift+Z`), hunk & individual-line staging, and `StagingWorkbench` commit/amend composer.
+- Added branch checkout/create/merge/delete, cherry-pick, revert, tag create/delete, fetch/pull/push, stash manager, `Ctrl+K` `CommandPalette`, and `CloneInitModal`.
+
+### Phase 3 — Creative Core (Zoom Orbits, Ghost Previews, Smart Lanes & Time Machine)
+- Added `compute_macro_capsules` to `gcosmos-graph` and 3 Semantic Zoom Orbits (`Macro` / `Standard` / `Micro`) plus live drag-drop `git merge-tree --write-tree` Ghost Previews.
+- Created `gcosmos-snapshot` crate implementing Visual Time Machine (`Ctrl+Shift+T`, automatic pre-action snapshots in Git's object DB) and Smart Staging Lanes ("Commit Buckets" + Quarantine Shield + `Stage All Safe`).
+
+### Phase 4 — Block-Lego 3-Way Conflict Resolver & Visual Rebase Studio
+- Added 2-marker & diff3 conflict parser (`gcosmos-diff/src/conflicts.rs`) with trivial whitespace conflict detection and blame context (`gcosmos-git-cli/src/phase4.rs`).
+- Built `ConflictResolver` with 3-way Lego stacking pills, Continue/Abort active operations, `RebaseStudio` storyboard (`Pick`/`Reword`/`Squash`/`Fixup`/`Drop`), and blame-traced **Visual Smart Hunk Absorb**.
+
+### Phase 5 & 6 — Worktree Orbit, Stacked Branches, Archaeology, Bisect, Exposé, Tray & macOS Edition
+- Built `OrbitStudio` (`git worktree` spawn/focus/prune + `tCosmos`/Explorer launch, local Stacked Branch detection + `Restack Cascade`, Submodules, Git LFS) and `ImageDiffViewer` (Side-by-Side, Wipe Slider, Onion-Skin).
+- Built `ArchaeologyStudio` (`Bisect Detective`, `File Time-Slider & Blame Heatmap`, `Pickaxe` search, `.gitignore` Debugger, `Repo Bloat Radar`), `MultiRepoExposeModal` (`Ctrl+Shift+O` + batch fetch), opt-in `gh` PR panel, and Windows System Tray icon.
+- Created native macOS SwiftUI edition scaffold under `macos/` (`Package.swift`, `AppIcon` `0°` equatorial generator, Menu Bar companion, `ObservatoryView`).
 
 ## [0.1.0] - 2026-12-16
 
 ### Phase 0 — Windows-First Foundation, Shared Rust Core & `gcosmos-probe`
 - Added product vision, competitive UX research (14 Git/VCS tools), and ADRs ([ADR-001](docs/adr/ADR-001-stack-and-architecture.md), [ADR-002](docs/adr/ADR-002-hybrid-git-engine-and-safety.md)).
-- Created Observatory `g` brand assets with a horizontal `0°` equatorial orbital disc (Solar Coral-Amber `#FB923C` + Cosmic Violet `#A855F7` on Dark Navy `#121726`) and Windows icon generator (`windows/scripts/generate_icons.ps1`).
-- Built modular platform-neutral Rust workspace (`gcosmos-core`, `gcosmos-git-read` via pure-Rust `gix`, `gcosmos-git-cli` with `merge-tree` dry-run, bounded timeouts & `gh`/`glab` CLI detection, `gcosmos-graph`, `gcosmos-diagnostics`, and `gcosmos-probe` benchmark CLI).
-- Scaffolded the Windows Tauri 2 + React 18 + TypeScript + Zustand desktop Observatory (`windows/apps/desktop`) with non-blocking async IPC commands, Living Constellation graph preview, Dry-Run Merge Simulator, Git Doctor modal, and Live Command Transparency Tape.
+- Created Observatory `g` brand assets with a horizontal `0°` equatorial orbital disc and Windows icon generator (`windows/scripts/generate_icons.ps1`).
+- Built modular platform-neutral Rust workspace (`gcosmos-core`, `gcosmos-git-read`, `gcosmos-git-cli`, `gcosmos-graph`, `gcosmos-diagnostics`, `gcosmos-probe`) and Windows Tauri 2 desktop shell.

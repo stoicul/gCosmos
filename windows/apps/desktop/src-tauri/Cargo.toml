@@ -12,13 +12,15 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.2", features = [] }
+tauri = { version = "2.2", features = ["tray-icon"] }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 
 gcosmos-core.workspace = true
+gcosmos-diff.workspace = true
 gcosmos-git-read.workspace = true
 gcosmos-git-cli.workspace = true
 gcosmos-graph.workspace = true
+gcosmos-snapshot.workspace = true
 gcosmos-diagnostics.workspace = true

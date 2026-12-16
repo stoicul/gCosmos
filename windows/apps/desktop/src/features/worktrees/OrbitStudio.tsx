@@ -1,0 +1,331 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  FolderOpen,
+  GitBranch,
+  HardDrive,
+  Layers,
+  Package,
+  Plus,
+  RefreshCw,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import type {
+  LfsStatusInfo,
+  StackBranchNode,
+  SubmoduleInfo,
+  WorktreeInfo,
+} from "../../bridge/types";
+import {
+  addWorktree,
+  getBranchStacks,
+  inspectLfs,
+  lfsPull,
+  listSubmodules,
+  listWorktrees,
+  openExternalApp,
+  pruneWorktrees,
+  removeWorktree,
+  restackCascade,
+  setStackParent,
+  updateSubmodules,
+} from "../../bridge/gcosmosBridge";
+
+export function OrbitStudio({
+  repoPath,
+  loading,
+  onSwitchRepo,
+  onAfterMutation,
+  onToast,
+  onError,
+}: {
+  repoPath: string;
+  loading: boolean;
+  onSwitchRepo: (path: string) => void;
+  onAfterMutation: (msg: string) => Promise<void>;
+  onToast: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
+  const [stacks, setStacks] = useState<StackBranchNode[]>([]);
+  const [submodules, setSubmodules] = useState<SubmoduleInfo[]>([]);
+  const [lfs, setLfs] = useState<LfsStatusInfo | null>(null);
+
+  const [newWtBranch, setNewWtBranch] = useState("");
+  const [newWtPath, setNewWtPath] = useState("");
+  const [restackRoot, setRestackRoot] = useState("main");
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [wts, st, subs, lfsInfo] = await Promise.all([
+        listWorktrees(repoPath),
+        getBranchStacks(repoPath),
+        listSubmodules(repoPath),
+        inspectLfs(repoPath),
+      ]);
+      setWorktrees(wts);
+      setStacks(st);
+      setSubmodules(subs);
+      setLfs(lfsInfo);
+    } catch (e) {
+      onError(String(e));
+    }
+  }, [onError, repoPath]);
+
+  useEffect(() => {
+    void refreshAll();
+    setNewWtPath(`${repoPath}-wt`);
+  }, [refreshAll, repoPath]);
+
+  return (
+    <div className="orbit-grid">
+      {/* Worktree Orbit */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="section-header" style={{ marginBottom: 0 }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Layers size={13} color="#FB923C" /> Worktree Orbit ({worktrees.length})
+          </span>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button
+              className="btn"
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              onClick={() =>
+                void pruneWorktrees(repoPath).then((r) => {
+                  onToast(r.summary);
+                  void refreshAll();
+                })
+              }
+            >
+              Prune
+            </button>
+            <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => void refreshAll()}>
+              <RefreshCw size={12} />
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 6 }}>
+          <input
+            className="repo-input"
+            placeholder="New branch (e.g. review/pr-12)"
+            value={newWtBranch}
+            onChange={(e) => setNewWtBranch(e.target.value)}
+          />
+          <input
+            className="repo-input"
+            placeholder="Worktree folder path"
+            value={newWtPath}
+            onChange={(e) => setNewWtPath(e.target.value)}
+          />
+          <button
+            className="btn btn-primary"
+            disabled={loading || !newWtBranch.trim() || !newWtPath.trim()}
+            onClick={() =>
+              void addWorktree(repoPath, newWtPath.trim(), newWtBranch.trim(), true, null)
+                .then(async (r) => {
+                  setNewWtBranch("");
+                  await onAfterMutation(r.summary);
+                  await refreshAll();
+                })
+                .catch((e) => onError(String(e)))
+            }
+          >
+            <Plus size={13} /> Spawn
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, overflowY: "auto", maxHeight: 260 }}>
+          {worktrees.map((wt) => (
+            <div key={wt.path} className="card" style={{ background: "var(--bg-obsidian)", padding: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <span className={`badge ${wt.isMain ? "badge-coral" : "badge-violet"}`}>
+                    {wt.branch ?? "detached"}
+                  </span>
+                  {wt.isMain && <span className="badge">Main</span>}
+                  <span className="mono file-label" title={wt.path}>{wt.path}</span>
+                </div>
+                <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                  <button
+                    className="btn"
+                    style={{ padding: "2px 7px", fontSize: 11 }}
+                    onClick={() => onSwitchRepo(wt.path)}
+                  >
+                    Focus
+                  </button>
+                  <button
+                    className="btn-icon"
+                    title="Open in tCosmos / Terminal"
+                    onClick={() => void openExternalApp(wt.path, "tcosmos").then(onToast)}
+                  >
+                    <Terminal size={12} color="#38BDF8" />
+                  </button>
+                  <button
+                    className="btn-icon"
+                    title="Open in Explorer"
+                    onClick={() => void openExternalApp(wt.path, "explorer").then(onToast)}
+                  >
+                    <FolderOpen size={12} />
+                  </button>
+                  {!wt.isMain && (
+                    <button
+                      className="btn-icon danger"
+                      title="Remove worktree"
+                      onClick={() =>
+                        void removeWorktree(repoPath, wt.path, false)
+                          .then(async (r) => {
+                            await onAfterMutation(r.summary);
+                            await refreshAll();
+                          })
+                          .catch((e) => onError(String(e)))
+                      }
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Local Stacked Branches */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div className="section-header" style={{ marginBottom: 0 }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <GitBranch size={13} color="#A855F7" /> Local Stacked Branches ({stacks.length})
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              className="repo-input"
+              style={{ width: 120, padding: "3px 6px", fontSize: 11 }}
+              value={restackRoot}
+              onChange={(e) => setRestackRoot(e.target.value)}
+            />
+            <button
+              className="btn btn-primary"
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              disabled={loading}
+              onClick={() =>
+                void restackCascade(repoPath, restackRoot.trim() || "main")
+                  .then(async (r) => {
+                    await onAfterMutation(r.summary);
+                    await refreshAll();
+                  })
+                  .catch((e) => onError(String(e)))
+              }
+            >
+              Restack Cascade
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, overflowY: "auto", maxHeight: 300 }}>
+          {stacks.map((node) => (
+            <div key={node.name} className="list-item" style={{ background: "var(--bg-obsidian)", padding: "6px 8px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span className={`badge ${node.isHead ? "badge-coral" : ""}`}>{node.name}</span>
+                {node.parentBranch && (
+                  <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                    ↳ base: <strong className="mono">{node.parentBranch}</strong> ({node.aheadOfParent} ahead)
+                  </span>
+                )}
+              </div>
+              <select
+                className="lane-select"
+                value={node.parentBranch ?? ""}
+                onChange={(e) => {
+                  const p = e.target.value || null;
+                  void setStackParent(repoPath, node.name, p).then(() => refreshAll());
+                }}
+              >
+                <option value="">No parent</option>
+                {stacks
+                  .filter((other) => other.name !== node.name)
+                  .map((other) => (
+                    <option key={other.name} value={other.name}>
+                      Parent: {other.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Submodules */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="section-header" style={{ marginBottom: 0 }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Package size={13} color="#38BDF8" /> Submodules ({submodules.length})
+          </span>
+          <button
+            className="btn"
+            style={{ padding: "3px 8px", fontSize: 11 }}
+            disabled={loading}
+            onClick={() =>
+              void updateSubmodules(repoPath, true, true)
+                .then(async (r) => {
+                  await onAfterMutation(r.summary);
+                  await refreshAll();
+                })
+                .catch((e) => onError(String(e)))
+            }
+          >
+            Update --init --recursive
+          </button>
+        </div>
+        {submodules.length === 0 ? (
+          <div className="muted-empty">No submodules configured in this repository.</div>
+        ) : (
+          submodules.map((s) => (
+            <div key={s.path} className="list-item" style={{ background: "var(--bg-obsidian)" }}>
+              <span className="mono file-label">{s.path}</span>
+              <span className="badge">{s.status}</span>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Git LFS */}
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="section-header" style={{ marginBottom: 0 }}>
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <HardDrive size={13} color="#34D399" /> Git LFS
+          </span>
+          {lfs?.installed && (
+            <button
+              className="btn"
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              disabled={loading}
+              onClick={() =>
+                void lfsPull(repoPath)
+                  .then(async (r) => {
+                    await onAfterMutation(r.summary);
+                    await refreshAll();
+                  })
+                  .catch((e) => onError(String(e)))
+              }
+            >
+              LFS Pull
+            </button>
+          )}
+        </div>
+        {!lfs?.installed ? (
+          <div className="muted-empty">Git LFS not detected on PATH.</div>
+        ) : (
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", display: "flex", flexDirection: "column", gap: 4 }}>
+            <div>{lfs.version}</div>
+            <div>Tracked files: <strong>{lfs.trackedFilesCount}</strong></div>
+            {lfs.trackedPatterns.length > 0 && (
+              <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                {lfs.trackedPatterns.join(", ")}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

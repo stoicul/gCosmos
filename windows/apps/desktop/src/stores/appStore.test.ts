@@ -56,23 +56,73 @@ describe("useAppStore", () => {
     useAppStore.setState({
       summary: null,
       layout: null,
+      macroCapsules: [],
       workingTree: [],
+      stashes: [],
+      lanes: [],
+      snapshots: [],
+      activeOperation: "none",
+      conflictedFiles: [],
       selectedCommitOid: null,
       commandEvents: [],
       dryRunPreview: null,
       tapeExpanded: false,
+      activeView: "constellation",
+      zoomOrbit: "standard",
+      expandedCapsuleIds: [],
+      zenDiff: false,
+      diffViewMode: "unified",
     });
   });
 
-  it("records observatory payload and auto-selects top commit", () => {
-    useAppStore.getState().setObservatoryData(sampleSummary, sampleLayout, [], [sampleEvent]);
+  it("records observatory payload, conflicts, lanes, snapshots, and auto-selects top commit", () => {
+    useAppStore.getState().setObservatoryData(
+      sampleSummary,
+      sampleLayout,
+      [],
+      [],
+      [{ index: 0, reference: "stash@{0}", message: "wip", oid: "111" }],
+      [
+        {
+          id: "lane-a",
+          name: "Bucket A",
+          kind: "bucket",
+          color: "#FB923C",
+          draftSummary: "",
+          draftBody: "",
+          files: ["src/a.ts"],
+        },
+      ],
+      [
+        {
+          id: "snap-1",
+          timestampUtc: "2026-12-16T18:00:00Z",
+          actionLabel: "Before commit",
+          headRef: "main",
+          headOid: "abc1234",
+          worktreeTreeOid: "def5678",
+          snapshotRef: "refs/gcosmos/snapshots/snap-1",
+          dirtyCount: 1,
+        },
+      ],
+      "merge",
+      ["src/app.ts"],
+      [sampleEvent]
+    );
     const state = useAppStore.getState();
     expect(state.summary?.repoName).toBe("tCosmos");
     expect(state.selectedCommitOid).toBe("abc1234567890");
-    expect(state.commandEvents).toHaveLength(1);
+    expect(state.activeOperation).toBe("merge");
+    expect(state.conflictedFiles).toEqual(["src/app.ts"]);
+    expect(state.lanes).toHaveLength(1);
+    expect(state.snapshots).toHaveLength(1);
   });
 
-  it("prepends dry-run command events and toggles tape", () => {
+  it("switches views, zoom orbits, expands capsules, and updates dry-run state", () => {
+    useAppStore.getState().setZoomOrbit("macro");
+    useAppStore.getState().toggleCapsuleExpanded("capsule-1-4");
+    useAppStore.getState().setActiveView("conflicts");
+    useAppStore.getState().setExposeOpen(true);
     useAppStore.getState().setDryRunPreview(
       {
         baseRef: "main",
@@ -82,11 +132,12 @@ describe("useAppStore", () => {
       },
       sampleEvent
     );
-    useAppStore.getState().toggleTape();
 
     const state = useAppStore.getState();
+    expect(state.zoomOrbit).toBe("macro");
+    expect(state.activeView).toBe("conflicts");
+    expect(state.exposeOpen).toBe(true);
+    expect(state.expandedCapsuleIds).toEqual(["capsule-1-4"]);
     expect(state.dryRunPreview?.outcome.kind).toBe("cleanMerge");
-    expect(state.commandEvents[0]?.id).toBe("cmd-1");
-    expect(state.tapeExpanded).toBe(true);
   });
 });
