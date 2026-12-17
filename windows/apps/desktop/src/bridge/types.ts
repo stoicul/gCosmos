@@ -4,6 +4,7 @@ export interface BranchRef {
   targetOid: string;
   isHead: boolean;
   isRemote: boolean;
+  lastCommitEpoch?: number;
 }
 
 export interface TagRef {
@@ -25,6 +26,7 @@ export interface RepoSummary {
   dirtyCount: number;
   untrackedCount: number;
   hasIndexLock: boolean;
+  lastActivityEpoch?: number;
 }
 
 export interface CommitNode {
@@ -175,6 +177,16 @@ export interface CommitDetail {
   files: CommitChangedFile[];
 }
 
+export interface BranchNetSummary {
+  baseRef: string;
+  baseOid: string;
+  headOid: string;
+  commitCount: number;
+  files: CommitChangedFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
 export interface StashEntry {
   index: number;
   reference: string;
@@ -189,6 +201,26 @@ export interface MutationResult {
 }
 
 export type ZoomOrbit = "macro" | "standard" | "micro";
+export type GraphScope = "current" | "local" | "all";
+
+export type LiveEventKind =
+  | "worktreeCreated"
+  | "filesChanged"
+  | "commitLanded"
+  | "branchSwitched"
+  | "prUpdated";
+
+export interface LiveActivityEvent {
+  id: string;
+  timestampMs: number;
+  kind: LiveEventKind;
+  projectRoot?: string;
+  projectName?: string;
+  worktreeLabel: string;
+  worktreePath: string;
+  isMain: boolean;
+  summary: string;
+}
 
 export interface MacroCapsule {
   id: string;
@@ -289,6 +321,8 @@ export interface WorktreeInfo {
   isMain: boolean;
   isDetached: boolean;
   isPrunable: boolean;
+  dirtyCount?: number;
+  lastActivityEpoch?: number;
 }
 
 export interface StackBranchNode {
@@ -418,6 +452,39 @@ export interface ProjectAppearanceOverride {
   ambientEffectIntensity?: number | null;
 }
 
+export interface WorkspaceFolder {
+  id: string;
+  name: string;
+  path: string;
+  maxDepth: number;
+  isCollapsed: boolean;
+}
+
+export interface AvailableRelease {
+  version: string;
+  tagName: string;
+  releaseNotes: string;
+  htmlUrl: string;
+  assetName: string;
+  downloadUrl: string;
+  assetSize: number;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "installing" | string;
+  version: string;
+  message?: string | null;
+}
+
+export type UpdateStatus =
+  | { state: "idle" }
+  | { state: "checking" }
+  | { state: "upToDate"; checkedAt: number }
+  | { state: "available"; release: AvailableRelease }
+  | { state: "downloading"; release: AvailableRelease }
+  | { state: "installing"; release: AvailableRelease }
+  | { state: "failed"; message: string; release: AvailableRelease | null };
+
 export interface AppSettings {
   theme: string;
   accentColor: string | null;
@@ -428,6 +495,7 @@ export interface AppSettings {
   ambientEffectIntensity: number;
   monoFontSize: number;
   workspacePath: string;
+  workspaceFolders: WorkspaceFolder[];
   commitLimit: number;
   autoLoadPrsAndWorktrees: boolean;
   autoFetchMinutes: number;
@@ -435,6 +503,11 @@ export interface AppSettings {
   defaultDiffMode: "unified" | "split";
   preferredTerminal: "tcosmos" | "terminal" | "powershell";
   sidebarCollapsed: boolean;
+  liveFollowEnabled?: boolean;
+  graphScope?: GraphScope;
+  zoomOrbit?: ZoomOrbit;
+  inspectorVisible?: boolean;
+  lastProjectRoot?: string | null;
   projectAppearances: Record<string, ProjectAppearanceOverride>;
 }
 

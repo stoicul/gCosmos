@@ -33,10 +33,9 @@ pub fn detect_active_operation(repo_path: &Path) -> ActiveOperation {
     let Some(git_dir) = resolve_git_dir(repo_path) else {
         return ActiveOperation::None;
     };
-    if git_dir.join("rebase-merge").exists()
-        || git_dir.join("rebase-apply").exists()
-        || git_dir.join("REBASE_HEAD").exists()
-    {
+    // Match Git's own rebase state detection (`rebase-merge/` or `rebase-apply/`).
+    // A leftover `REBASE_HEAD` file alone does not mean a rebase is in progress.
+    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
         ActiveOperation::Rebase
     } else if git_dir.join("MERGE_HEAD").exists() {
         ActiveOperation::Merge
@@ -678,6 +677,12 @@ mod tests {
         save_resolved_conflict(&dir, "config.txt", "port=9090\n").unwrap();
         continue_active_operation(&dir).unwrap();
         assert_eq!(detect_active_operation(&dir), ActiveOperation::None);
+
+        // Leftover REBASE_HEAD without rebase-merge/ or rebase-apply/ must not falsely report Rebase
+        let stale_rebase_head = dir.join(".git/REBASE_HEAD");
+        fs::write(&stale_rebase_head, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n").unwrap();
+        assert_eq!(detect_active_operation(&dir), ActiveOperation::None);
+        let _ = fs::remove_file(&stale_rebase_head);
 
         let _ = fs::remove_dir_all(&dir);
     }

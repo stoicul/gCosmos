@@ -78,6 +78,9 @@ describe("useAppStore", () => {
       zenDiff: false,
       diffViewMode: "unified",
       settings: DEFAULT_APP_SETTINGS,
+      reposByFolderId: {},
+      workspaceRepos: [],
+      updateStatus: { state: "idle" },
       activeProjectRoot: null,
       worktreesByProject: {},
       prsByProject: {},
@@ -255,5 +258,97 @@ describe("useAppStore", () => {
 
     const afterBusy = stepSnowAccumulation(accum, 0.8, true, 0.25);
     expect(afterBusy).toBeLessThan(accum);
+  });
+
+  it("manages multi-folder Spaces, deduplicates flattened repos, and tracks update status", () => {
+    useAppStore.getState().updateSettings({
+      workspaceFolders: [
+        {
+          id: "sp-a",
+          name: "Personal",
+          path: "D:\\personal",
+          maxDepth: 3,
+          isCollapsed: false,
+        },
+      ],
+    });
+    useAppStore.getState().addWorkspaceFolder("D:\\clients", "Clients", 2);
+    let st = useAppStore.getState();
+    expect(st.settings.workspaceFolders).toHaveLength(2);
+    expect(st.settings.workspaceFolders[1]?.maxDepth).toBe(2);
+
+    const clientsId = st.settings.workspaceFolders[1]!.id;
+    useAppStore.getState().toggleWorkspaceFolderCollapsed(clientsId);
+    expect(
+      useAppStore.getState().settings.workspaceFolders[1]?.isCollapsed
+    ).toBe(true);
+
+    useAppStore.getState().setReposByFolderId({
+      "sp-a": [sampleSummary],
+      [clientsId]: [
+        sampleSummary,
+        {
+          ...sampleSummary,
+          rootPath: "D:\\clients\\acme\\site",
+          repoName: "site",
+        },
+      ],
+    });
+    st = useAppStore.getState();
+    expect(st.workspaceRepos).toHaveLength(2);
+
+    useAppStore.getState().removeWorkspaceFolder(clientsId);
+    expect(useAppStore.getState().settings.workspaceFolders).toHaveLength(1);
+    expect(useAppStore.getState().workspaceRepos).toHaveLength(1);
+
+    useAppStore.getState().setUpdateStatus({
+      state: "available",
+      release: {
+        version: "0.4.0",
+        tagName: "v0.4.0",
+        releaseNotes: "Spaces + Auto-Updater",
+        htmlUrl: "https://github.com/stoicul/gCosmos/releases/tag/v0.4.0",
+        assetName: "gcosmos-desktop.exe",
+        downloadUrl: "https://github.com/stoicul/gCosmos/releases/download/v0.4.0/gcosmos-desktop.exe",
+        assetSize: 12_000_000,
+      },
+    });
+    const upd = useAppStore.getState().updateStatus;
+    expect(upd.state).toBe("available");
+    if (upd.state === "available") {
+      expect(upd.release.version).toBe("0.4.0");
+    }
+  });
+
+  it("persists liveFollowEnabled, graphScope, zoomOrbit, inspectorVisible, and supports separate history vs constellation views", () => {
+    useAppStore.getState().setActiveView("history");
+    expect(useAppStore.getState().activeView).toBe("history");
+
+    useAppStore.getState().setActiveView("constellation");
+    expect(useAppStore.getState().activeView).toBe("constellation");
+
+    useAppStore.getState().setLiveFollowEnabled(false);
+    useAppStore.getState().setGraphScope("all");
+    useAppStore.getState().setZoomOrbit("macro");
+    useAppStore.getState().toggleInspectorVisible();
+    useAppStore.getState().setActiveProjectRoot("D:\\development\\gCosmos");
+
+    const saved = useAppStore.getState().settings;
+    expect(saved.liveFollowEnabled).toBe(false);
+    expect(saved.graphScope).toBe("all");
+    expect(saved.zoomOrbit).toBe("macro");
+    expect(saved.inspectorVisible).toBe(false);
+    expect(saved.lastProjectRoot).toBe("D:\\development\\gCosmos");
+
+    // Simulate hydrating on restart
+    useAppStore.getState().hydrateSettings({
+      ...DEFAULT_APP_SETTINGS,
+      ...saved,
+    });
+    const hydrated = useAppStore.getState();
+    expect(hydrated.liveFollowEnabled).toBe(false);
+    expect(hydrated.graphScope).toBe("all");
+    expect(hydrated.zoomOrbit).toBe("macro");
+    expect(hydrated.inspectorVisible).toBe(false);
   });
 });

@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gcosmos_core::{
-    CommitChangedFile, CommitDetail, CommitNode, DryRunOutcome, DryRunPreview, FileDiff,
-    ForgeCliStatus, GitCommandEvent, MutationResult, StashEntry,
+    BranchNetSummary, CommitChangedFile, CommitDetail, CommitNode, DryRunOutcome, DryRunPreview,
+    FileDiff, ForgeCliStatus, GitCommandEvent, MutationResult, StashEntry,
 };
 use gcosmos_diff::{parse_unified_diff, synthesize_untracked_file_diff};
 use thiserror::Error;
@@ -626,6 +626,223 @@ pub fn diff_commit_file(
     if !output.status.success() {
         return Err(GitCliError::CommandFailed {
             command: format!("git show {oid} -- {file_path}"),
+            exit_code: event.exit_code,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        });
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let diff = parse_unified_diff(file_path, &raw, false);
+    Ok((diff, event))
+}
+
+pub fn read_branch_net_summary(repo_path: &Path) -> Result<Option<BranchNetSummary>, GitCliError> {
+    let (head_out, _) = run_git(repo_path, &["rev-parse", "--verify", "HEAD"])?;
+    if !head_out.status.success() {
+        return Ok(None);
+    }
+    let head_oid = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+    if head_oid.is_empty() {
+        return Ok(None);
+    }
+
+    let head_ref: Option<String> = run_git(repo_path, &["symbolic-ref", "--short", "HEAD"])
+        .ok()
+        .and_then(|(o, _)| {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if s.is_empty() { None } else { Some(s) }
+            } else {
+                None
+            }
+        });
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok((oh_out, _)) = run_git(repo_path, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        if oh_out.status.success() {
+            let trimmed = String::from_utf8_lossy(&oh_out.stdout).trim().to_string();
+            if !trimmed.is_empty() {
+                candidates.push(trimmed);
+            }
+        }
+    }
+    for c in [
+        "origin/development",
+        "origin/main",
+        "origin/master",
+        "origin/develop",
+        "development",
+        "main",
+        "master",
+        "develop",
+    ] {
+        if !candidates.iter().any(|existing| existing == c) {
+            candidates.push(c.to_string());
+        }
+    }
+
+    let mut best_base: Option<(String, String, usize)> = None;
+    for candidate in candidates {
+        if let Some(ref hr) = head_ref {
+            if &candidate == hr || candidate == format!("refs/heads/{hr}") {
+                continue;
+            }
+        }
+        let ref_spec = format!("{candidate}^{{commit}}");
+        let Ok((ex_out, _)) = run_git(repo_path, &["rev-parse", "--verify", "--quiet", &ref_spec]) else {
+            continue;
+        };
+        if !ex_out.status.success() {
+            continue;
+        }
+        let Ok((mb_out, _)) = run_git(repo_path, &["merge-base", &candidate, &head_oid]) else {
+            continue;
+        };
+        if !mb_out.status.success() {
+            continue;
+        }
+        let mb = String::from_utf8_lossy(&mb_out.stdout).trim().to_string();
+        if mb.is_empty() || mb == head_oid {
+            continue;
+        }
+        let range = format!("{mb}..{head_oid}");
+        if let Ok((cnt_out, _)) = run_git(repo_path, &["rev-list", "--count", &range]) {
+            if cnt_out.status.success() {
+                if let Ok(cnt) = String::from_utf8_lossy(&cnt_out.stdout).trim().parse::<usize>() {
+                    if cnt > 0 && best_base.as_ref().is_none_or(|b| cnt < b.2) {
+                        best_base = Some((candidate, mb, cnt));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut base_ref = String::new();
+    let mut base_oid = String::new();
+    let mut commit_count = 0usize;
+
+    if let Some((r, mb, cnt)) = best_base {
+        base_ref = r;
+        base_oid = mb;
+        commit_count = cnt;
+    } else if let Ok((rec_out, _)) = run_git(
+        repo_path,
+        &["rev-list", "--first-parent", "--since=48 hours ago", "-n", "15", &head_oid],
+    ) {
+        if rec_out.status.success() {
+            let oids: Vec<String> = String::from_utf8_lossy(&rec_out.stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if let Some(oldest) = oids.last() {
+                let p_spec = format!("{oldest}^");
+                if let Ok((p_out, _)) = run_git(repo_path, &["rev-parse", "--verify", "--quiet", &p_spec]) {
+                    if p_out.status.success() {
+                        base_oid = String::from_utf8_lossy(&p_out.stdout).trim().to_string();
+                        commit_count = oids.len();
+                        base_ref = if oids.len() == 1 {
+                            "latest commit".to_string()
+                        } else {
+                            format!("recent ({} commits)", oids.len())
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    if base_oid.is_empty() {
+        let p_spec = format!("{head_oid}^");
+        if let Ok((p_out, _)) = run_git(repo_path, &["rev-parse", "--verify", "--quiet", &p_spec]) {
+            if p_out.status.success() {
+                base_oid = String::from_utf8_lossy(&p_out.stdout).trim().to_string();
+                commit_count = 1;
+                base_ref = "HEAD~1".to_string();
+            }
+        }
+    }
+
+    if base_oid.is_empty() {
+        return Ok(None);
+    }
+
+    let mut status_by_path = std::collections::HashMap::<String, String>::new();
+    if let Ok((st_out, _)) = run_git(
+        repo_path,
+        &["diff", "--name-status", "--no-renames", &base_oid, &head_oid],
+    ) {
+        if st_out.status.success() {
+            for line in String::from_utf8_lossy(&st_out.stdout).lines() {
+                let mut cols = line.split('\t');
+                if let (Some(st), Some(p)) = (cols.next(), cols.next()) {
+                    let ch = st.trim().chars().next().unwrap_or('M').to_ascii_uppercase();
+                    status_by_path.insert(p.trim().to_string(), ch.to_string());
+                }
+            }
+        }
+    }
+
+    let (num_out, num_ev) = run_git(
+        repo_path,
+        &["diff", "--numstat", "--no-renames", &base_oid, &head_oid],
+    )?;
+    if !num_out.status.success() {
+        return Err(GitCliError::CommandFailed {
+            command: format!("git diff --numstat {base_oid} {head_oid}"),
+            exit_code: num_ev.exit_code,
+            stderr: String::from_utf8_lossy(&num_out.stderr).trim().to_string(),
+        });
+    }
+
+    let mut files = Vec::new();
+    let mut total_additions = 0usize;
+    let mut total_deletions = 0usize;
+    for line in String::from_utf8_lossy(&num_out.stdout).lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut cols = line.split('\t');
+        let Some(add_s) = cols.next() else { continue };
+        let Some(del_s) = cols.next() else { continue };
+        let Some(path_s) = cols.next() else { continue };
+        let additions = add_s.trim().parse::<usize>().unwrap_or(0);
+        let deletions = del_s.trim().parse::<usize>().unwrap_or(0);
+        let path = path_s.trim().to_string();
+        let status = status_by_path.get(&path).cloned().unwrap_or_else(|| "M".to_string());
+        total_additions += additions;
+        total_deletions += deletions;
+        files.push(CommitChangedFile {
+            path,
+            status,
+            additions,
+            deletions,
+        });
+    }
+
+    Ok(Some(BranchNetSummary {
+        base_ref,
+        base_oid,
+        head_oid,
+        commit_count,
+        files,
+        total_additions,
+        total_deletions,
+    }))
+}
+
+pub fn diff_range_file(
+    repo_path: &Path,
+    base_oid: &str,
+    head_oid: &str,
+    file_path: &str,
+) -> Result<(FileDiff, GitCommandEvent), GitCliError> {
+    let (output, event) = run_git(
+        repo_path,
+        &["diff", "--no-color", "--unified=4", base_oid, head_oid, "--", file_path],
+    )?;
+    if !output.status.success() {
+        return Err(GitCliError::CommandFailed {
+            command: format!("git diff {base_oid} {head_oid} -- {file_path}"),
             exit_code: event.exit_code,
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });

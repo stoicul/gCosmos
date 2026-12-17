@@ -2,6 +2,17 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
+## [0.4.0] - 2026-12-17
+
+### Live Monitor, Git History & Dynamic Constellation Canvas
+- Added the **Live** workspace with real-time checkout/worktree/branch activity radar, live file streaming diffs, Overall vs. Per-Commit branch diff views, and a dedicated **Live Follow** toggle scoped strictly to the Live section.
+- Separated the standard Git commit-rail & inspector view into **History** (`Git History`), preserving Zoom Orbits (`Macro` / `Standard` / `Micro`), Ref Scopes (`Current` / `Local` / `All`), Ghost Merge Dry-Run drag-and-drop, and Commit Inspector.
+- Built the new interactive 2D **Constellation Canvas** with pan/zoom, layer toggles (`Trees`, `Branches`, `PRs`, `Commits`, `Origin`), parallel main & linked worktree tracks, branch/stacked-branch connections, commit stars, stashes/tags, Origin remote hubs, wired Origin PRs (`headRef` → PR → `baseRef`), explicit `Isolate` subgraph dimming, and an on-demand Constellation Inspector.
+
+### Full Native macOS Workbench & Resilient Settings Persistence
+- Completed the native macOS SwiftUI/AppKit workbench (`Live`, `History`, `Constellation`, `Staging`, `Conflicts`, `Rebase`, `Orbit`, `Explore`, `ProjectsSidebar`, `ProjectTabBar`, `PrTabView`, `SettingsModal`, `UpdateService`, and `gCosmosCore` engine).
+- Hardened `AppSettings` deserialization per-field across Swift and Rust (`from_json_lenient`) and persisted `liveFollowEnabled`, `graphScope`, `zoomOrbit`, `inspectorVisible`, and `lastProjectRoot` across restarts.
+
 ## [0.3.0] - 2026-12-17
 
 ### Settings, Themes, Transparency & Ambient Modes

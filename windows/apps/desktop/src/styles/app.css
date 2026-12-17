@@ -1669,3 +1669,549 @@ textarea {
 .app-shell.theme-light .error-banner {
   color: #9f1239;
 }
+
+/* Spaces & Subfolder Discovery */
+.space-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+
+.space-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-secondary);
+  background: rgba(var(--bg-obsidian-rgb), 0.35);
+  border: 1px solid transparent;
+}
+
+.space-group-header:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.space-group-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.space-group-name {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-group-count {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-muted);
+}
+
+.space-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 6px;
+}
+
+.project-subfolder-hint {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 90px;
+}
+
+/* Topbar Software Update Pill */
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.update-pill.available {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+}
+
+.update-pill.available:hover {
+  background: rgba(245, 158, 11, 0.28);
+}
+
+.update-pill.busy {
+  background: color-mix(in srgb, var(--accent-coral) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-coral) 55%, transparent);
+  color: var(--accent-coral);
+  cursor: default;
+}
+
+.update-pill.installing {
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  color: #34d399;
+  cursor: default;
+}
+
+.update-pill.failed {
+  background: rgba(244, 63, 94, 0.16);
+  border: 1px solid rgba(244, 63, 94, 0.55);
+  color: #fb7185;
+}
+
+/* Grouped Worktrees & PRs Tab Bar Popovers */
+.tabbar-menu-anchor {
+  position: relative;
+}
+
+.tabbar-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 340px;
+  max-height: 400px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  z-index: 60;
+}
+
+.tabbar-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.tabbar-popover-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 310px;
+}
+
+.tabbar-popover-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tabbar-popover-group-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 2px 4px;
+}
+
+.tabbar-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tabbar-popover-item:hover {
+  background: var(--bg-hover);
+}
+
+.tabbar-popover-item.active {
+  background: color-mix(in srgb, var(--accent-coral) 16%, transparent);
+}
+
+/* Live Activity Monitor & Visual Constellation Styles */
+.main-workspace.no-inspector {
+  grid-template-columns: 265px 1fr;
+}
+
+.live-shell {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.live-checkouts-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 12px;
+  background: rgba(var(--bg-panel-rgb), calc(var(--surface-alpha, 1) * 0.85));
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.live-checkouts-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.live-checkout-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(var(--bg-elevated-rgb), 0.55);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.live-checkout-pill:hover {
+  background: var(--bg-hover);
+}
+
+.live-checkout-pill.active {
+  background: var(--bg-elevated);
+  border-color: rgba(168, 85, 247, 0.75);
+  font-weight: 600;
+}
+
+.live-checkout-pill.is-live {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.11);
+}
+
+.space-group-header.live-lit {
+  background: rgba(16, 185, 129, 0.11);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.project-row.live-lit {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(16, 185, 129, 0.10);
+}
+
+.list-item.live-lit {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(16, 185, 129, 0.10);
+}
+
+.live-checkout-label {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  min-width: 0;
+  min-height: 0;
+}
+
+.live-workspace.zen-diff {
+  grid-template-columns: 1fr;
+}
+
+.live-center-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: rgba(var(--bg-obsidian-rgb), calc(var(--surface-alpha, 1) * 0.72));
+  border-right: 1px solid var(--border-subtle);
+}
+
+.live-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(var(--bg-panel-rgb), calc(var(--surface-alpha, 1) * 0.85));
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.live-scroll-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.live-event-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(var(--bg-elevated-rgb), 0.55);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.live-event-item:hover {
+  background: var(--bg-hover);
+}
+
+.live-diff-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: rgba(var(--bg-obsidian-rgb), calc(var(--surface-alpha, 1) * 0.88));
+}
+
+.constellation-header-row {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  background: rgba(var(--bg-panel-rgb), 0.92);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: nowrap;
+  max-width: 135px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.ref-pill-remote {
+  background: transparent;
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  font-weight: 500;
+}
+
+.badge-amber {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+/* Dynamic Constellation Visual Canvas */
+.constellation-canvas-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: rgba(var(--bg-obsidian-rgb), calc(var(--surface-alpha, 1) * 0.92));
+}
+
+.constellation-canvas-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.constellation-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+.constellation-viewport:active {
+  cursor: grabbing;
+}
+
+.constellation-world {
+  position: relative;
+  will-change: transform;
+}
+
+.constellation-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.constellation-track-pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  background: rgba(var(--bg-panel-rgb), 0.9);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.constellation-node {
+  position: absolute;
+  cursor: pointer;
+  transition: opacity 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.constellation-commit-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.constellation-star-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid;
+  transition: transform 0.14s ease;
+}
+
+.constellation-commit-node:hover .constellation-star-dot {
+  transform: scale(1.2);
+}
+
+.constellation-card-node {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1.25px solid;
+  background: rgba(var(--bg-elevated-rgb), 0.94);
+}
+
+.constellation-card-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.constellation-card-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.constellation-card-sub {
+  font-size: 10px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.constellation-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.constellation-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.constellation-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(var(--bg-panel-rgb), 0.92);
+  border: 1px solid var(--border-subtle);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.constellation-legend i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  margin-right: 4px;
+}
+
+.constellation-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+}

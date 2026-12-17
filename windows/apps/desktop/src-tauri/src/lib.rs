@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
+
+mod updater;
 
 use chrono::Utc;
 use gcosmos_core::{
@@ -7,8 +10,8 @@ use gcosmos_core::{
     CommitDetail, ConflictFileDetail, DoctorReport, DryRunPreview, FileDiff, FileHistoryEntry,
     ForgePullRequest, GitCommandEvent, GitConfigSettings, GraphLayout, IgnoreRuleMatch,
     ImageDiffData, LfsStatusInfo, MacroCapsule, MutationResult, PickaxeHit, PrDetail,
-    RebasePlanItem, RepoSummary, SnapshotEntry, StackBranchNode, StagingLane, StashEntry,
-    SubmoduleInfo, WorkingTreeFile, WorktreeInfo,
+    BranchNetSummary, RebasePlanItem, RepoSummary, SnapshotEntry, StackBranchNode, StagingLane, StashEntry,
+    SubmoduleInfo, WorkingTreeFile, WorkspaceFolder, WorktreeInfo,
 };
 use gcosmos_diagnostics::run_doctor;
 use gcosmos_diff::{build_hunk_patch, build_line_selection_patch};
@@ -18,18 +21,18 @@ use gcosmos_git_cli::{
     bisect_reset, bisect_start, blame_file, checkout_branch, checkout_pr, cherry_pick_commit,
     clone_repository, continue_active_operation, create_branch, create_commit, create_stash,
     create_tag, debug_gitignore, delete_branch, delete_tag, detect_active_operation,
-    detect_branch_stacks, diff_commit_file, diff_working_file, discard_file, drop_stash,
+    detect_branch_stacks, diff_commit_file, diff_range_file, diff_working_file, discard_file, drop_stash,
     dry_run_merge_tree, execute_visual_rebase, fetch_forge_prs, fetch_remote, file_history,
     get_bisect_state, get_pr_detail, get_pr_file_diff, init_repository, inspect_lfs, lfs_pull,
     list_conflicted_files, list_rebase_plan, list_stashes, list_submodules, list_worktrees,
     merge_branch, open_external_app, open_pr_worktree, pickaxe_search, prune_worktrees,
-    pull_current, push_current, read_commit_detail, read_conflict_file_detail,
+    pull_current, push_current, read_branch_net_summary, read_commit_detail, read_conflict_file_detail,
     read_file_at_commit, read_git_config_settings, read_image_diff_data, remove_worktree,
     restack_cascade, revert_commit, save_resolved_conflict, set_stack_parent, stage_all,
     stage_files, unstage_all, unstage_files, update_submodules, write_git_config_settings,
 };
 use gcosmos_git_read::{
-    read_commits, read_repo_summary, read_repo_summary_lightweight, read_working_tree_status,
+    read_commits_scoped, read_repo_summary, read_repo_summary_lightweight, read_working_tree_status,
 };
 use gcosmos_graph::{compute_macro_capsules, layout_commits};
 use gcosmos_snapshot::lanes::{
@@ -115,14 +118,16 @@ async fn run_git_doctor(repo_path: Option<String>) -> Result<DoctorReport, Strin
 async fn open_repo_observatory(
     repo_path: String,
     commit_limit: Option<usize>,
+    scope: Option<String>,
 ) -> Result<RepoObservatoryPayload, String> {
     run_blocking(move || {
         let path = PathBuf::from(&repo_path);
         let limit = commit_limit.unwrap_or(300).clamp(1, 5000);
         let started = Instant::now();
+        let scope_str = scope.as_deref().unwrap_or("local");
 
         let summary = read_repo_summary(&path).map_err(|e| e.to_string())?;
-        let commits = read_commits(&path, limit).map_err(|e| e.to_string())?;
+        let commits = read_commits_scoped(&path, limit, scope_str).map_err(|e| e.to_string())?;
         let layout = layout_commits(&commits);
         let macro_capsules = compute_macro_capsules(&layout);
         let working_tree = read_working_tree_status(&path).map_err(|e| e.to_string())?;
@@ -204,37 +209,161 @@ async fn dry_run_merge(
     .await
 }
 
-#[tauri::command]
-async fn scan_workspace_repos(root_path: String) -> Result<Vec<RepoSummary>, String> {
-    run_blocking(move || {
-        let root = PathBuf::from(&root_path);
-        if !root.exists() {
-            return Err(format!("Folder does not exist: {root_path}"));
-        }
+fn is_ignored_scan_dir(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    matches!(
+        lower.as_str(),
+        ".git"
+            | "node_modules"
+            | "target"
+            | ".build"
+            | "dist"
+            | "build"
+            | "bin"
+            | "obj"
+            | ".venv"
+            | "venv"
+            | ".cache"
+            | ".idea"
+            | ".vscode"
+            | ".next"
+            | ".turbo"
+            | "__pycache__"
+    ) || lower.starts_with('.')
+}
 
-        let mut repos = Vec::new();
-        if root.join(".git").exists() {
-            if let Ok(summary) = read_repo_summary_lightweight(&root) {
+fn scan_directory_recursive(
+    dir: &std::path::Path,
+    depth: usize,
+    max_depth: usize,
+    repos: &mut Vec<RepoSummary>,
+    visited_canonical: &mut std::collections::HashSet<String>,
+) {
+    if repos.len() >= 120 {
+        return;
+    }
+
+    // Check if `dir` itself is a primary git repo (`.git` directory or worktree root at depth 0)
+    let dot_git = dir.join(".git");
+    let is_primary_repo = dot_git.is_dir();
+    if is_primary_repo || (depth == 0 && dot_git.exists()) {
+        if let Ok(summary) = read_repo_summary_lightweight(dir) {
+            let key = summary.root_path.replace('\\', "/").to_lowercase();
+            if visited_canonical.insert(key) {
                 repos.push(summary);
             }
         }
+        // Do not descend inside a repository looking for nested repos.
+        if depth > 0 || is_primary_repo {
+            return;
+        }
+    }
 
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            for entry in entries.flatten().take(48) {
-                let p = entry.path();
-                // Linked git worktrees use a `.git` file; keep only primary repositories on the top-level list.
-                if p.is_dir() && p.join(".git").is_dir() {
-                    if let Ok(summary) = read_repo_summary_lightweight(&p) {
-                        if !repos.iter().any(|r| r.root_path == summary.root_path) {
-                            repos.push(summary);
-                        }
-                    }
-                }
+    if depth >= max_depth {
+        return;
+    }
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_dir() {
+                return None;
+            }
+            let name = e.file_name();
+            let name_str = name.to_string_lossy();
+            if is_ignored_scan_dir(&name_str) {
+                return None;
+            }
+            Some(p)
+        })
+        .collect();
+
+    subdirs.sort();
+    for sub in subdirs {
+        if repos.len() >= 120 {
+            break;
+        }
+        scan_directory_recursive(&sub, depth + 1, max_depth, repos, visited_canonical);
+    }
+}
+
+fn scan_repos_blocking(root_path: &str, max_depth: usize) -> Result<Vec<RepoSummary>, String> {
+    let root = PathBuf::from(root_path);
+    if !root.exists() {
+        return Err(format!("Folder does not exist: {root_path}"));
+    }
+    let clamped_depth = max_depth.clamp(1, 6);
+    let mut repos = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    scan_directory_recursive(&root, 0, clamped_depth, &mut repos, &mut visited);
+    repos.sort_by(|a, b| a.repo_name.to_lowercase().cmp(&b.repo_name.to_lowercase()));
+    Ok(repos)
+}
+
+#[tauri::command]
+async fn scan_workspace_repos(
+    root_path: String,
+    max_depth: Option<usize>,
+) -> Result<Vec<RepoSummary>, String> {
+    run_blocking(move || scan_repos_blocking(&root_path, max_depth.unwrap_or(3))).await
+}
+
+#[tauri::command]
+async fn scan_workspace_folders(
+    folders: Vec<WorkspaceFolder>,
+) -> Result<BTreeMap<String, Vec<RepoSummary>>, String> {
+    run_blocking(move || {
+        let mut out = BTreeMap::new();
+        for folder in folders {
+            let repos = scan_repos_blocking(&folder.path, folder.max_depth).unwrap_or_default();
+            out.insert(folder.id, repos);
+        }
+        Ok(out)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn pick_folder_dialog(initial_path: Option<String>) -> Result<Option<String>, String> {
+    run_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let init = initial_path
+                .unwrap_or_default()
+                .replace('\'', "''");
+            let script = format!(
+                r#"Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'Select Space / Workspace Folder for gCosmos'
+$dlg.ShowNewFolderButton = $false
+$initPath = '{init}'
+if ($initPath -and (Test-Path -LiteralPath $initPath)) {{ $dlg.SelectedPath = $initPath }}
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
+  Write-Output $dlg.SelectedPath
+}}"#
+            );
+            let out = std::process::Command::new("powershell.exe")
+                .creation_flags(0x0800_0000)
+                .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+                .output()
+                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if chosen.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(chosen))
             }
         }
-
-        repos.sort_by(|a, b| a.repo_name.to_lowercase().cmp(&b.repo_name.to_lowercase()));
-        Ok(repos)
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = initial_path;
+            Ok(None)
+        }
     })
     .await
 }
@@ -286,6 +415,36 @@ async fn get_commit_file_diff(
         let path = PathBuf::from(repo_path);
         let (diff, command_event) =
             diff_commit_file(&path, &oid, &file_path).map_err(|e| e.to_string())?;
+        Ok(FileDiffResponse {
+            diff,
+            command_event,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_branch_net_summary(
+    repo_path: String,
+) -> Result<Option<BranchNetSummary>, String> {
+    run_blocking(move || {
+        let path = PathBuf::from(repo_path);
+        read_branch_net_summary(&path).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_range_file_diff(
+    repo_path: String,
+    base_oid: String,
+    head_oid: String,
+    file_path: String,
+) -> Result<FileDiffResponse, String> {
+    run_blocking(move || {
+        let path = PathBuf::from(repo_path);
+        let (diff, command_event) =
+            diff_range_file(&path, &base_oid, &head_oid, &file_path).map_err(|e| e.to_string())?;
         Ok(FileDiffResponse {
             diff,
             command_event,
@@ -1090,9 +1249,9 @@ fn settings_file_path() -> PathBuf {
 fn load_app_settings_from_disk() -> AppSettings {
     let path = settings_file_path();
     let Ok(raw) = std::fs::read_to_string(path) else {
-        return AppSettings::default();
+        return AppSettings::default().normalized();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    AppSettings::from_json_lenient(&raw)
 }
 
 fn save_app_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
@@ -1100,7 +1259,8 @@ fn save_app_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let normalized = settings.clone().normalized();
+    let json = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
     std::fs::write(path, json).map_err(|e| e.to_string())
 }
 
@@ -1302,6 +1462,7 @@ async fn open_pr_worktree_cmd(
 pub fn run() {
     let initial_settings = load_app_settings_from_disk();
     tauri::Builder::default()
+        .manage(updater::UpdaterState::default())
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 let raw_win = win.as_ref().window();
@@ -1352,9 +1513,16 @@ pub fn run() {
             open_repo_observatory,
             dry_run_merge,
             scan_workspace_repos,
+            scan_workspace_folders,
+            pick_folder_dialog,
+            updater::updater_app_version,
+            updater::updater_check,
+            updater::updater_install_and_restart,
             get_working_file_diff,
             get_commit_detail,
             get_commit_file_diff,
+            get_branch_net_summary,
+            get_range_file_diff,
             stage_files_cmd,
             unstage_files_cmd,
             stage_all_cmd,

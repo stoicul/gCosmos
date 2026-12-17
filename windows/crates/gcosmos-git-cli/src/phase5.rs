@@ -14,6 +14,92 @@ use crate::{ensure_success, read_git_config_value, run_git, run_program_with_tim
 // Worktree Orbit
 // ============================================================================
 
+fn fast_resolve_worktree_git_dir(wt_path: &Path) -> Option<PathBuf> {
+    let dot_git = wt_path.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let raw = fs::read_to_string(&dot_git).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("gitdir:") {
+            let p = PathBuf::from(rest.trim());
+            return Some(if p.is_absolute() { p } else { wt_path.join(p) });
+        }
+    }
+    None
+}
+
+fn enrich_worktree_live_activity(wt: &mut WorktreeInfo) {
+    let wt_path = Path::new(&wt.path);
+    if !wt_path.exists() {
+        return;
+    }
+
+    let mut newest: i64 = 0;
+
+    if let Ok((log_out, _)) = run_git(wt_path, &["log", "-1", "--format=%ct", "HEAD"]) {
+        if log_out.status.success() {
+            if let Ok(ep) = String::from_utf8_lossy(&log_out.stdout).trim().parse::<i64>() {
+                if ep > newest {
+                    newest = ep;
+                }
+            }
+        }
+    }
+
+    if let Some(git_dir) = fast_resolve_worktree_git_dir(wt_path) {
+        // Skip bare `index` and `HEAD`: IDEs, fsmonitor, and branch switches touch them without code edits.
+        for rel in [
+            "logs/HEAD",
+            "MERGE_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+            "CHERRY_PICK_HEAD",
+        ] {
+            if let Ok(meta) = fs::metadata(git_dir.join(rel)) {
+                if let Ok(mod_time) = meta.modified() {
+                    if let Ok(dur) = mod_time.duration_since(std::time::UNIX_EPOCH) {
+                        let ep = dur.as_secs() as i64;
+                        if ep > newest {
+                            newest = ep;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok((out, _)) = run_git(
+        wt_path,
+        &["status", "--porcelain=v1", "--untracked-files=normal"],
+    ) {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            wt.dirty_count = lines.len();
+            for line in lines.into_iter().take(25) {
+                if line.len() >= 4 {
+                    let raw_path = line[3..].trim().trim_matches('"');
+                    let rel_path = raw_path.rsplit(" -> ").next().unwrap_or(raw_path);
+                    if let Ok(meta) = fs::metadata(wt_path.join(rel_path)) {
+                        if let Ok(mod_time) = meta.modified() {
+                            if let Ok(dur) = mod_time.duration_since(std::time::UNIX_EPOCH) {
+                                let ep = dur.as_secs() as i64;
+                                if ep > newest {
+                                    newest = ep;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    wt.last_activity_epoch = newest;
+}
+
 pub fn list_worktrees(repo_path: &Path) -> Result<(Vec<WorktreeInfo>, GitCommandEvent), GitCliError> {
     let (out, ev) = run_git(repo_path, &["worktree", "list", "--porcelain"])?;
     if !out.status.success() {
@@ -47,6 +133,8 @@ pub fn list_worktrees(repo_path: &Path) -> Result<(Vec<WorktreeInfo>, GitCommand
                 is_main,
                 is_detached: *detached,
                 is_prunable: *prunable,
+                dirty_count: 0,
+                last_activity_epoch: 0,
             });
             *detached = false;
             *prunable = false;
@@ -84,6 +172,10 @@ pub fn list_worktrees(repo_path: &Path) -> Result<(Vec<WorktreeInfo>, GitCommand
         &mut cur_detached,
         &mut cur_prunable,
     );
+
+    for wt in worktrees.iter_mut().take(20) {
+        enrich_worktree_live_activity(wt);
+    }
 
     Ok((worktrees, ev))
 }

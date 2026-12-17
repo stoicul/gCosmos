@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   AlertTriangle,
   Archive,
+  ArrowDownCircle,
   ArrowDownToLine,
   ArrowUpFromLine,
   CloudDownload,
@@ -16,7 +18,9 @@ import {
   History,
   Layers,
   LayoutGrid,
+  PanelRight,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -31,6 +35,7 @@ import { AmbientEffectOverlay } from "./components/AmbientEffectOverlay";
 import { BrandLogo } from "./components/BrandLogo";
 import { ArchaeologyStudio } from "./features/archaeology/ArchaeologyStudio";
 import { ConflictResolver } from "./features/conflicts/ConflictResolver";
+import { ConstellationCanvas } from "./features/constellation/ConstellationCanvas";
 import { ConstellationGraph } from "./features/constellation/ConstellationGraph";
 import { DiffViewer } from "./features/diff/DiffViewer";
 import { CommandTape } from "./features/diagnostics/CommandTape";
@@ -41,6 +46,7 @@ import { ProjectTabBar } from "./features/projects/ProjectTabBar";
 import { ProjectsSidebar } from "./features/projects/ProjectsSidebar";
 import { PrTabView } from "./features/prs/PrTabView";
 import { RebaseStudio } from "./features/rebase/RebaseStudio";
+import { LiveWorkspace } from "./features/live/LiveWorkspace";
 import { CloneInitModal } from "./features/repo/CloneInitModal";
 import { SettingsModal } from "./features/settings/SettingsModal";
 import {
@@ -78,17 +84,22 @@ import {
   executeRebasePlan,
   fetchForgePrs,
   fetchRemote,
+  getBranchNetSummary,
+  getBranchStacks,
   getCommitDetail,
   getCommitFileDiff,
   getImageDiff,
   getPrDetail,
   getPrFileDiff,
+  getRangeFileDiff,
   getWorkingFileDiff,
   initRepo,
+  isTauriRuntime,
   listWorktrees,
   loadAppSettings,
   mergeBranch,
   openExternalApp,
+  openPrWorktree,
   openRepoObservatory,
   pullCurrent,
   pushCurrent,
@@ -97,7 +108,8 @@ import {
   restoreSnapshot,
   revertCommit,
   runGitDoctor,
-  scanWorkspaceRepos,
+  scanWorkspaceFolders,
+  saveAppSettings,
   setWindowAppearance,
   stageAllSafe,
   stageFiles,
@@ -107,7 +119,7 @@ import {
   unstageFiles,
   upsertStagingLane,
 } from "./bridge/gcosmosBridge";
-import type { MutationResult, ProjectTabRef, WorkingTreeFile, ZoomOrbit } from "./bridge/types";
+import type { MutationResult, ProjectTabRef, WorkingTreeFile, WorktreeInfo, ZoomOrbit } from "./bridge/types";
 import { DEFAULT_APP_SETTINGS, useAppStore } from "./stores/appStore";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
@@ -119,7 +131,6 @@ function isImagePath(path: string): boolean {
 
 export function App() {
   const {
-    workspacePath,
     repoInput,
     workspaceRepos,
     summary,
@@ -134,9 +145,13 @@ export function App() {
     settings,
     settingsOpen,
     activeProjectRoot,
+    worktreesByProject,
+    stackBranchesByProject,
     prsByProject,
     activeTabByProject,
     activeView,
+    graphScope,
+    inspectorVisible,
     zoomOrbit,
     expandedCapsuleIds,
     searchQuery,
@@ -145,6 +160,9 @@ export function App() {
     selectedCommitOid,
     commitDetail,
     commitFileDiff,
+    branchNetSummary,
+    branchFileDiff,
+    liveSummaryMode,
     selectedWorkingFile,
     activeWorkingDiff,
     activeImageDiff,
@@ -161,9 +179,25 @@ export function App() {
     toast,
     loading,
     error,
+    updateStatus,
+    liveActivityByProject,
+    liveActivityByWorktree,
+    liveEvents,
     setRepoInput,
-    setWorkspaceRepos,
+    setReposByFolderId,
+    addWorkspaceFolder,
+    hydrateAppVersion,
+    setUpdateStatus,
+    markProjectLive,
+    markWorktreeLive,
+    markFileLive,
+    pushLiveEvent,
+    setRecentActivityTarget,
+    checkForUpdates,
+    installAvailableUpdate,
     setActiveView,
+    setGraphScope,
+    toggleInspectorVisible,
     setZoomOrbit,
     toggleCapsuleExpanded,
     setSearchQuery,
@@ -178,6 +212,7 @@ export function App() {
     toggleSidebarCollapsed,
     setActiveProjectRoot,
     setProjectWorktrees,
+    setProjectStacks,
     setProjectPrs,
     setProjectPrLoading,
     setProjectPrError,
@@ -188,6 +223,9 @@ export function App() {
     selectCommit,
     setCommitDetail,
     setCommitFileDiff,
+    setBranchNetSummary,
+    setBranchFileDiff,
+    setLiveSummaryMode,
     selectWorkingFile,
     setActiveWorkingDiff,
     setActiveImageDiff,
@@ -207,9 +245,13 @@ export function App() {
   } = useAppStore();
 
   const [activityPulse, setActivityPulse] = useState(0);
+  const [, setLiveClockTick] = useState(0);
+  const wtDirtyPathsCacheRef = useRef<Record<string, string[]>>({});
 
   const [baseRef, setBaseRef] = useState("HEAD");
   const [headRef, setHeadRef] = useState("HEAD");
+  const [branchFilter, setBranchFilter] = useState("");
+  const [worktreesExpanded, setWorktreesExpanded] = useState(true);
   const [newBranchOpen, setNewBranchOpen] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [newTagOpen, setNewTagOpen] = useState(false);
@@ -268,13 +310,28 @@ export function App() {
   );
 
   const loadRepo = useCallback(
-    async (targetPath: string, commitLimitOverride?: number) => {
-      setLoading(true);
-      setError(null);
+    async (
+      targetPath: string,
+      commitLimitOverride?: number,
+      silent = false,
+      focusFilePath?: string | null,
+      preserveSelection = false
+    ) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
       setActivityPulse((p) => p + 1);
       try {
-        const limit = commitLimitOverride ?? useAppStore.getState().settings.commitLimit ?? 300;
-        const payload = await openRepoObservatory(targetPath, limit);
+        const st = useAppStore.getState();
+        const isDifferentRoot =
+          normalizeProjectKey(st.summary?.rootPath ?? "") !== normalizeProjectKey(targetPath);
+        if (isDifferentRoot) {
+          setLiveSummaryMode("overall");
+        }
+        const limit = commitLimitOverride ?? st.settings.commitLimit ?? 300;
+        const previousPaths = new Set(st.workingTree.map((f) => f.path));
+        const payload = await openRepoObservatory(targetPath, limit, st.graphScope);
         setObservatoryData(
           payload.summary,
           payload.layout,
@@ -295,35 +352,120 @@ export function App() {
         setBaseRef(headBranch);
         setHeadRef(secondBranch);
 
+        const focusedFile = focusFilePath
+          ? payload.workingTree.find((f) => f.path === focusFilePath)
+          : undefined;
+        const newlyAddedOrModified =
+          silent && !preserveSelection
+            ? payload.workingTree.find((f) => !previousPaths.has(f.path))
+            : undefined;
         const currentSelected = useAppStore.getState().selectedWorkingFile;
-        const matchingFile =
+        const currentPreserved =
           currentSelected &&
           payload.workingTree.find(
             (f) => f.path === currentSelected.path && f.staged === currentSelected.staged
           )
             ? currentSelected
-            : payload.workingTree[0] ?? null;
+            : undefined;
+        const matchingFile = preserveSelection
+          ? currentPreserved ?? payload.workingTree[0] ?? null
+          : focusedFile ?? newlyAddedOrModified ?? currentPreserved ?? payload.workingTree[0] ?? null;
         selectWorkingFile(matchingFile);
         void loadWorkingDiff(payload.summary.rootPath, matchingFile);
+
+        const prevBranchPath = useAppStore.getState().branchFileDiff?.path ?? null;
+        void getBranchNetSummary(payload.summary.rootPath)
+          .then((net) => {
+            setBranchNetSummary(net);
+            if (!net || net.files.length === 0) {
+              setBranchFileDiff(null);
+              return;
+            }
+            const firstTarget =
+              (prevBranchPath
+                ? net.files.find((f) => f.path === prevBranchPath)
+                : undefined) ?? net.files[0];
+            void getRangeFileDiff(
+              payload.summary.rootPath,
+              net.baseOid,
+              net.headOid,
+              firstTarget.path
+            )
+              .then((res) => setBranchFileDiff(res.diff, res.commandEvent))
+              .catch(() => {});
+          })
+          .catch(() => {
+            setBranchNetSummary(null);
+            setBranchFileDiff(null);
+          });
       } catch (err) {
         setError(String(err));
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     [loadWorkingDiff, selectWorkingFile, setError, setLoading, setObservatoryData, setRepoInput]
   );
 
   const refreshProjectWorktrees = useCallback(
-    async (projectRoot: string) => {
+    async (projectRoot: string, autoFocusIfDefault = false) => {
       try {
         const wts = await listWorktrees(projectRoot);
         setProjectWorktrees(projectRoot, wts);
+
+        const state = useAppStore.getState();
+        const key = normalizeProjectKey(projectRoot);
+        const nowMs = Date.now();
+        const cutoffSec = Math.floor(nowMs / 1000) - 48 * 3600;
+        if (
+          autoFocusIfDefault &&
+          state.activeView === "live" &&
+          state.liveFollowEnabled &&
+          !state.activeTabByProject[key] &&
+          normalizeProjectKey(state.activeProjectRoot ?? "") === key
+        ) {
+          const scoreWt = (wt: WorktreeInfo) => {
+            const obs = state.liveActivityByWorktree[normalizeProjectKey(wt.path)] ?? 0;
+            const disk = (wt.lastActivityEpoch ?? 0) * 1000;
+            const act = Math.max(obs, disk);
+            const live = act > 0 && nowMs - act <= 180_000 ? 1 : 0;
+            return { live, act, dirty: wt.dirtyCount ?? 0, isMain: wt.isMain ? 1 : 0 };
+          };
+          const sorted = [...wts].sort((a, b) => {
+            const sa = scoreWt(a);
+            const sb = scoreWt(b);
+            if (sa.live !== sb.live) return sb.live - sa.live;
+            if (sa.act !== sb.act) return sb.act - sa.act;
+            if (sa.dirty !== sb.dirty) return sb.dirty - sa.dirty;
+            return sb.isMain - sa.isMain;
+          });
+          const hottest = sorted[0];
+          if (
+            hottest &&
+            !hottest.isMain &&
+            ((hottest.lastActivityEpoch ?? 0) >= cutoffSec || scoreWt(hottest).live === 1)
+          ) {
+            setActiveProjectTab(projectRoot, { kind: "worktree", path: hottest.path });
+            void loadRepo(hottest.path, undefined, true);
+          }
+        }
       } catch {
         // non-fatal if git worktree list unavailable
       }
     },
-    [setProjectWorktrees]
+    [loadRepo, setActiveProjectTab, setProjectWorktrees]
+  );
+
+  const refreshProjectStacks = useCallback(
+    async (projectRoot: string) => {
+      try {
+        const stacks = await getBranchStacks(projectRoot);
+        setProjectStacks(projectRoot, stacks);
+      } catch {
+        // non-fatal
+      }
+    },
+    [setProjectStacks]
   );
 
   const refreshProjectPrs = useCallback(
@@ -364,13 +506,13 @@ export function App() {
   );
 
   const selectProjectTab = useCallback(
-    (projectRoot: string, tab: ProjectTabRef) => {
+    (projectRoot: string, tab: ProjectTabRef, focusFilePath?: string | null) => {
       setActiveProjectRoot(projectRoot);
       setActiveProjectTab(projectRoot, tab);
       if (tab.kind === "main") {
-        void loadRepo(projectRoot);
+        void loadRepo(projectRoot, undefined, false, focusFilePath);
       } else if (tab.kind === "worktree") {
-        void loadRepo(tab.path);
+        void loadRepo(tab.path, undefined, false, focusFilePath);
       } else {
         void loadPrWorkspace(projectRoot, tab.number);
       }
@@ -383,6 +525,7 @@ export function App() {
       setActiveProjectRoot(projectRoot);
       const key = normalizeProjectKey(projectRoot);
       const state = useAppStore.getState();
+      const hasSavedTab = Boolean(state.activeTabByProject[key]);
       const savedTab: ProjectTabRef = state.activeTabByProject[key] ?? { kind: "main" };
 
       if (savedTab.kind === "main") {
@@ -395,7 +538,8 @@ export function App() {
       }
 
       if (state.settings.autoLoadPrsAndWorktrees) {
-        void refreshProjectWorktrees(projectRoot);
+        void refreshProjectWorktrees(projectRoot, !hasSavedTab);
+        void refreshProjectStacks(projectRoot);
         void refreshProjectPrs(projectRoot);
       }
     },
@@ -403,6 +547,7 @@ export function App() {
       loadPrWorkspace,
       loadRepo,
       refreshProjectPrs,
+      refreshProjectStacks,
       refreshProjectWorktrees,
       setActiveProjectRoot,
     ]
@@ -410,23 +555,41 @@ export function App() {
 
   const rescanWorkspace = useCallback(
     async (customPath?: string, commitLimitOverride?: number) => {
-      const targetRoot = customPath ?? useAppStore.getState().workspacePath;
+      if (customPath) {
+        addWorkspaceFolder(customPath);
+      }
+      const folders = useAppStore.getState().settings.workspaceFolders;
       try {
-        const repos = await scanWorkspaceRepos(targetRoot);
-        setWorkspaceRepos(repos);
+        const byFolder = await scanWorkspaceFolders(folders);
+        setReposByFolderId(byFolder);
+        const repos = useAppStore.getState().workspaceRepos;
         const currentInput = useAppStore.getState().repoInput;
         const currentRoot = useAppStore.getState().activeProjectRoot;
+        const lastSavedRoot = useAppStore.getState().settings.lastProjectRoot;
+        const cutoffSec = Math.floor(Date.now() / 1000) - 48 * 3600;
+        const isLiveRepo = (r: typeof repos[number]) =>
+          (r.lastActivityEpoch ?? 0) >= cutoffSec;
         const preferred =
           (currentRoot &&
             repos.find((r) => normalizeProjectKey(r.rootPath) === normalizeProjectKey(currentRoot))) ??
+          (lastSavedRoot &&
+            repos.find((r) => normalizeProjectKey(r.rootPath) === normalizeProjectKey(lastSavedRoot))) ??
           repos.find((r) => normalizeProjectKey(r.rootPath) === normalizeProjectKey(currentInput)) ??
+          repos.find(isLiveRepo) ??
           repos[0];
         if (preferred) {
           setActiveProjectRoot(preferred.rootPath);
           void loadRepo(preferred.rootPath, commitLimitOverride);
           if (useAppStore.getState().settings.autoLoadPrsAndWorktrees) {
-            void refreshProjectWorktrees(preferred.rootPath);
+            const isDefaultTab = !useAppStore.getState().activeTabByProject[normalizeProjectKey(preferred.rootPath)];
+            void refreshProjectWorktrees(preferred.rootPath, isDefaultTab);
+            void refreshProjectStacks(preferred.rootPath);
             void refreshProjectPrs(preferred.rootPath);
+            for (const r of repos.filter(isLiveRepo).slice(0, 12)) {
+              if (normalizeProjectKey(r.rootPath) !== normalizeProjectKey(preferred.rootPath)) {
+                void refreshProjectWorktrees(r.rootPath, false);
+              }
+            }
           }
         } else if (currentInput) {
           setActiveProjectRoot(currentInput);
@@ -441,11 +604,12 @@ export function App() {
       }
     },
     [
+      addWorkspaceFolder,
       loadRepo,
       refreshProjectPrs,
       refreshProjectWorktrees,
       setActiveProjectRoot,
-      setWorkspaceRepos,
+      setReposByFolderId,
     ]
   );
 
@@ -463,7 +627,8 @@ export function App() {
         showToast("success", res.summary);
         await loadRepo(summary.rootPath);
         if (refreshWorkspace) {
-          scanWorkspaceRepos(workspacePath).then(setWorkspaceRepos).catch(() => {});
+          const folders = useAppStore.getState().settings.workspaceFolders;
+          scanWorkspaceFolders(folders).then(setReposByFolderId).catch(() => {});
         }
         return true;
       } catch (err) {
@@ -476,7 +641,7 @@ export function App() {
         setLoading(false);
       }
     },
-    [appendCommandEvent, loadRepo, setError, setLoading, setWorkspaceRepos, showToast, summary, workspacePath]
+    [appendCommandEvent, loadRepo, setError, setLoading, setReposByFolderId, showToast, summary]
   );
 
   const refreshDoctor = useCallback(
@@ -492,16 +657,362 @@ export function App() {
   );
 
   useEffect(() => {
+    void hydrateAppVersion();
     void loadAppSettings(DEFAULT_APP_SETTINGS)
       .then((loaded) => {
         hydrateSettings(loaded);
         void setWindowAppearance(1.0, loaded.backdropEffect).catch(() => {});
-        void rescanWorkspace(loaded.workspacePath, loaded.commitLimit);
+        void rescanWorkspace(undefined, loaded.commitLimit);
       })
       .catch(() => {
-        void rescanWorkspace(workspacePath);
+        void rescanWorkspace();
       });
+
+    const initialTimer = window.setTimeout(() => {
+      void checkForUpdates(false);
+    }, 2000);
+    const intervalTimer = window.setInterval(() => {
+      void checkForUpdates(false);
+    }, 600_000);
+
+    let unlisten: (() => void) | undefined;
+    if (isTauriRuntime()) {
+      void listen<{ stage: string; version: string; message?: string }>(
+        "updater-progress",
+        (ev) => {
+          const cur = useAppStore.getState().updateStatus;
+          const rel =
+            cur.state === "available" ||
+            cur.state === "downloading" ||
+            cur.state === "installing" ||
+            cur.state === "failed"
+              ? cur.release
+              : null;
+          if (!rel) return;
+          if (ev.payload.stage === "installing") {
+            setUpdateStatus({ state: "installing", release: rel });
+          } else if (ev.payload.stage === "downloading") {
+            setUpdateStatus({ state: "downloading", release: rel });
+          }
+        }
+      ).then((fn) => {
+        unlisten = fn;
+      });
+    }
+
+    const onBeforeUnload = () => {
+      void saveAppSettings(useAppStore.getState().settings).catch(() => {});
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+      unlisten?.();
+    };
   }, []);
+
+  useEffect(() => {
+    if (!activeProjectRoot || !isTauriRuntime()) return;
+    let inFlight = false;
+    let lastPrRefresh = 0;
+    let lastWorkspaceSweep = 0;
+
+    const timer = window.setInterval(async () => {
+      const state = useAppStore.getState();
+      if (inFlight || state.loading) return;
+      inFlight = true;
+      try {
+        const nowMs = Date.now();
+        setLiveClockTick((t) => (t + 1) % 10_000);
+        if (
+          state.recentActivityTarget?.observedAt &&
+          nowMs - state.recentActivityTarget.observedAt > 180_000
+        ) {
+          setRecentActivityTarget(null);
+        }
+        if (nowMs - lastWorkspaceSweep >= 12_000) {
+          lastWorkspaceSweep = nowMs;
+          try {
+            const byFolder = await scanWorkspaceFolders(state.settings.workspaceFolders);
+            setReposByFolderId(byFolder);
+          } catch {
+            // non-fatal sweep error
+          }
+        }
+
+        const latestState = useAppStore.getState();
+        const cutoffSec = Math.floor(nowMs / 1000) - 48 * 3600;
+        const monitorRoots: string[] = [];
+        const seenRoots = new Set<string>();
+        const addRoot = (p: string) => {
+          const k = normalizeProjectKey(p);
+          if (!seenRoots.has(k)) {
+            seenRoots.add(k);
+            monitorRoots.push(p);
+          }
+        };
+        if (latestState.activeProjectRoot) {
+          addRoot(latestState.activeProjectRoot);
+        }
+        for (const r of latestState.workspaceRepos) {
+          if (monitorRoots.length >= 10) break;
+          const rk = normalizeProjectKey(r.rootPath);
+          const projLive = (latestState.liveActivityByProject[rk] ?? 0) > 0 && nowMs - (latestState.liveActivityByProject[rk] ?? 0) <= 180_000;
+          if ((r.lastActivityEpoch ?? 0) >= cutoffSec || projLive) {
+            addRoot(r.rootPath);
+          }
+        }
+
+        if (monitorRoots.length === 0) return;
+
+        const probed = await Promise.all(
+          monitorRoots.map(async (projRoot) => {
+            try {
+              const wts = await listWorktrees(projRoot);
+              return { projRoot, wts };
+            } catch {
+              return null;
+            }
+          })
+        );
+
+        let crossTarget: {
+          projectRoot: string;
+          projectName: string;
+          wt: WorktreeInfo;
+          isNewWt: boolean;
+          focusFile: string | null;
+        } | null = null;
+        let activeHeadOrBranchChanged = false;
+        const activeProjKey = latestState.activeProjectRoot
+          ? normalizeProjectKey(latestState.activeProjectRoot)
+          : null;
+
+        for (const entry of probed) {
+          if (!entry) continue;
+          const { projRoot, wts: latest } = entry;
+          const projKey = normalizeProjectKey(projRoot);
+          const projName = projRoot.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? projRoot;
+          const prevList = latestState.worktreesByProject[projKey] ?? [];
+          if (prevList.length === 0) {
+            setProjectWorktrees(projRoot, latest);
+            continue;
+          }
+
+          const prevMap = new Map(prevList.map((w) => [normalizeProjectKey(w.path), w]));
+          const newlyCreated: WorktreeInfo[] = [];
+          const changed: WorktreeInfo[] = [];
+          const focusFileByWtKey: Record<string, string | null> = {};
+
+          for (const wt of latest) {
+            const wtKey = normalizeProjectKey(wt.path);
+            const wtLabel =
+              wt.branch ??
+              wt.path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ??
+              wt.path;
+            const prev = prevMap.get(wtKey);
+            if (!prev) {
+              markWorktreeLive(wt.path, nowMs);
+              markProjectLive(projRoot, nowMs);
+              newlyCreated.push(wt);
+              if (projKey === activeProjKey) activeHeadOrBranchChanged = true;
+              pushLiveEvent(
+                "worktreeCreated",
+                wtLabel,
+                wt.path,
+                wt.isMain,
+                `Created worktree "${wtLabel}"`,
+                projRoot,
+                projName
+              );
+            } else {
+              const didBranch = prev.branch !== wt.branch;
+              const didHead = prev.headOid !== wt.headOid;
+              const didDirty = (prev.dirtyCount ?? 0) !== (wt.dirtyCount ?? 0);
+              const didMtime =
+                (wt.lastActivityEpoch ?? 0) > (prev.lastActivityEpoch ?? 0) &&
+                (prev.lastActivityEpoch ?? 0) > 0;
+              if (didBranch || didHead || didDirty || didMtime) {
+                markWorktreeLive(wt.path, nowMs);
+                markProjectLive(projRoot, nowMs);
+                changed.push(wt);
+
+                let changedFileHint: string | null = null;
+                if ((wt.dirtyCount ?? 0) > 0 && (didDirty || didMtime)) {
+                  try {
+                    const miniObs = await openRepoObservatory(wt.path, 1, "current");
+                    const prevPaths = new Set(wtDirtyPathsCacheRef.current[wtKey] ?? []);
+                    const nextPaths = miniObs.workingTree.map((f) => f.path);
+                    const freshFiles = nextPaths.filter((p) => !prevPaths.has(p));
+                    const markPaths = freshFiles.length > 0 ? freshFiles : nextPaths.slice(0, 10);
+                    for (const fp of markPaths) {
+                      markFileLive(wt.path, fp, nowMs);
+                    }
+                    changedFileHint = freshFiles[0] ?? nextPaths[0] ?? null;
+                    focusFileByWtKey[wtKey] = changedFileHint;
+                    wtDirtyPathsCacheRef.current[wtKey] = nextPaths;
+                  } catch {
+                    // ignore file inspection failure
+                  }
+                }
+
+                if (didBranch) {
+                  if (projKey === activeProjKey) activeHeadOrBranchChanged = true;
+                  pushLiveEvent(
+                    "branchSwitched",
+                    wtLabel,
+                    wt.path,
+                    wt.isMain,
+                    `Switched branch to ${wt.branch ?? "detached"}`,
+                    projRoot,
+                    projName
+                  );
+                } else if (didHead) {
+                  if (projKey === activeProjKey) activeHeadOrBranchChanged = true;
+                  pushLiveEvent(
+                    "commitLanded",
+                    wtLabel,
+                    wt.path,
+                    wt.isMain,
+                    `New commit ${wt.headOid.slice(0, 7)} on ${wtLabel}`,
+                    projRoot,
+                    projName
+                  );
+                } else {
+                  const curDirty = wt.dirtyCount ?? 0;
+                  const prevDirty = prev.dirtyCount ?? 0;
+                  const delta = curDirty - prevDirty;
+                  const fileLeaf = changedFileHint
+                    ? changedFileHint.replace(/\\/g, "/").split("/").pop()
+                    : null;
+                  const desc =
+                    curDirty === 0
+                      ? "Working tree cleaned"
+                      : fileLeaf
+                        ? `${fileLeaf} (${curDirty} changed)`
+                        : delta > 0
+                          ? `+${delta} modified (${curDirty} total)`
+                          : `${curDirty} uncommitted file(s)`;
+                  pushLiveEvent("filesChanged", wtLabel, wt.path, wt.isMain, desc, projRoot, projName);
+                }
+              }
+            }
+          }
+
+          setProjectWorktrees(projRoot, latest);
+
+          const primary =
+            newlyCreated[0] ??
+            changed.sort((a, b) => (b.lastActivityEpoch ?? 0) - (a.lastActivityEpoch ?? 0))[0];
+          if (primary) {
+            const isNewWt = newlyCreated.length > 0;
+            const pKey = normalizeProjectKey(primary.path);
+            if (
+              !crossTarget ||
+              (isNewWt && !crossTarget.isNewWt) ||
+              (!isNewWt && (primary.lastActivityEpoch ?? 0) > (crossTarget.wt.lastActivityEpoch ?? 0))
+            ) {
+              crossTarget = {
+                projectRoot: projRoot,
+                projectName: projName,
+                wt: primary,
+                isNewWt,
+                focusFile: focusFileByWtKey[pKey] ?? null,
+              };
+            }
+          }
+        }
+
+        const curRoot = latestState.activeProjectRoot;
+        const curKey = curRoot ? normalizeProjectKey(curRoot) : null;
+        const curTab = curKey
+          ? latestState.activeTabByProject[curKey] ?? { kind: "main" as const }
+          : null;
+        const activeCheckoutKey =
+          curRoot && curTab
+            ? curTab.kind === "main"
+              ? normalizeProjectKey(curRoot)
+              : curTab.kind === "worktree"
+                ? normalizeProjectKey(curTab.path)
+                : null
+            : null;
+
+        if (crossTarget) {
+          const tProjKey = normalizeProjectKey(crossTarget.projectRoot);
+          const tWtKey = normalizeProjectKey(crossTarget.wt.path);
+          const label =
+            crossTarget.wt.branch ??
+            crossTarget.wt.path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ??
+            crossTarget.wt.path;
+          const pillLabel = tProjKey === curKey ? label : `${crossTarget.projectName} · ${label}`;
+
+          if (crossTarget.isNewWt) {
+            showToast("info", `Live: New worktree "${pillLabel}" detected`);
+          }
+          if (
+            useAppStore.getState().activeView === "live" &&
+            useAppStore.getState().liveFollowEnabled
+          ) {
+            setRecentActivityTarget(null);
+            if (activeCheckoutKey === tWtKey && curKey === tProjKey) {
+              void loadRepo(crossTarget.wt.path, undefined, true, crossTarget.focusFile);
+            } else {
+              selectProjectTab(
+                crossTarget.projectRoot,
+                crossTarget.wt.isMain
+                  ? { kind: "main" }
+                  : { kind: "worktree", path: crossTarget.wt.path },
+                crossTarget.focusFile
+              );
+            }
+          } else {
+            setRecentActivityTarget({
+              projectRoot: crossTarget.projectRoot,
+              projectName: crossTarget.projectName,
+              worktreePath: crossTarget.wt.path,
+              label: pillLabel,
+              isMain: crossTarget.wt.isMain,
+              observedAt: nowMs,
+            });
+            if (activeCheckoutKey === tWtKey && curKey === tProjKey) {
+              void loadRepo(crossTarget.wt.path, undefined, true, null, true);
+            }
+          }
+        }
+
+        if (
+          activeHeadOrBranchChanged &&
+          curRoot &&
+          latestState.settings.autoLoadPrsAndWorktrees &&
+          nowMs - lastPrRefresh >= 35_000
+        ) {
+          lastPrRefresh = nowMs;
+          void refreshProjectPrs(curRoot);
+        }
+      } catch {
+        // non-fatal poll failure
+      } finally {
+        inFlight = false;
+      }
+    }, 3500);
+
+    return () => window.clearInterval(timer);
+  }, [
+    activeProjectRoot,
+    loadRepo,
+    markFileLive,
+    markProjectLive,
+    markWorktreeLive,
+    pushLiveEvent,
+    refreshProjectPrs,
+    selectProjectTab,
+    setProjectWorktrees,
+    setRecentActivityTarget,
+    setReposByFolderId,
+    showToast,
+  ]);
 
   useEffect(() => {
     if (!settings.autoFetchMinutes || settings.autoFetchMinutes <= 0) return;
@@ -517,10 +1028,22 @@ export function App() {
   useEffect(() => {
     if (!summary || !selectedCommitOid) return;
     let cancelled = false;
+    const prevPath = useAppStore.getState().commitFileDiff?.path ?? null;
     getCommitDetail(summary.rootPath, selectedCommitOid)
       .then((res) => {
-        if (!cancelled) {
-          setCommitDetail(res.detail, res.commandEvent);
+        if (cancelled) return;
+        setCommitDetail(res.detail, res.commandEvent);
+        const firstTarget =
+          (prevPath && res.detail.files.find((f) => f.path === prevPath)) ??
+          res.detail.files[0];
+        if (firstTarget) {
+          void getCommitFileDiff(summary.rootPath, res.detail.commit.oid, firstTarget.path)
+            .then((diffRes) => {
+              if (!cancelled) {
+                setCommitFileDiff(diffRes.diff, diffRes.commandEvent);
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -579,12 +1102,14 @@ export function App() {
         target?.tagName === "SELECT" ||
         target?.isContentEditable;
       if (!typing && !e.ctrlKey && !e.altKey) {
-        if (e.key === "1") setActiveView("constellation");
-        if (e.key === "2") setActiveView("staging");
-        if (e.key === "3") setActiveView("conflicts");
-        if (e.key === "4") setActiveView("rebase");
-        if (e.key === "5") setActiveView("orbit");
-        if (e.key === "6") setActiveView("explore");
+        if (e.key === "1") setActiveView("live");
+        if (e.key === "2") setActiveView("history");
+        if (e.key === "3") setActiveView("constellation");
+        if (e.key === "4") setActiveView("staging");
+        if (e.key === "5") setActiveView("conflicts");
+        if (e.key === "6") setActiveView("rebase");
+        if (e.key === "7") setActiveView("orbit");
+        if (e.key === "8") setActiveView("explore");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -645,12 +1170,14 @@ export function App() {
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
-      { id: "v-1", label: "View: Constellation Graph", category: "View", shortcut: "1", run: () => setActiveView("constellation") },
-      { id: "v-2", label: "View: Staging & Smart Buckets", category: "View", shortcut: "2", run: () => setActiveView("staging") },
-      { id: "v-3", label: "View: Block-Lego Conflict Resolver", category: "View", shortcut: "3", run: () => setActiveView("conflicts") },
-      { id: "v-4", label: "View: Visual Rebase & Smart Absorb", category: "View", shortcut: "4", run: () => setActiveView("rebase") },
-      { id: "v-5", label: "View: Worktree Orbit, Stacks & LFS", category: "View", shortcut: "5", run: () => setActiveView("orbit") },
-      { id: "v-6", label: "View: Bisect Detective & Archaeology", category: "View", shortcut: "6", run: () => setActiveView("explore") },
+      { id: "v-0", label: "View: Live Activity Monitor", category: "View", shortcut: "1", run: () => setActiveView("live") },
+      { id: "v-1", label: "View: Git History (Standard Graph)", category: "View", shortcut: "2", run: () => setActiveView("history") },
+      { id: "v-1b", label: "View: Constellation (Visual Canvas)", category: "View", shortcut: "3", run: () => setActiveView("constellation") },
+      { id: "v-2", label: "View: Staging & Smart Buckets", category: "View", shortcut: "4", run: () => setActiveView("staging") },
+      { id: "v-3", label: "View: Block-Lego Conflict Resolver", category: "View", shortcut: "5", run: () => setActiveView("conflicts") },
+      { id: "v-4", label: "View: Visual Rebase & Smart Absorb", category: "View", shortcut: "6", run: () => setActiveView("rebase") },
+      { id: "v-5", label: "View: Worktree Orbit, Stacks & LFS", category: "View", shortcut: "7", run: () => setActiveView("orbit") },
+      { id: "v-6", label: "View: Bisect Detective & Archaeology", category: "View", shortcut: "8", run: () => setActiveView("explore") },
       { id: "expose", label: "Open Multi-Repo Exposé", category: "Workspace", shortcut: "Ctrl+Shift+O", run: () => setExposeOpen(true) },
       { id: "tm", label: "Open Visual Time Machine", category: "Safety", shortcut: "Ctrl+Shift+T", run: () => setTimeMachineOpen(true) },
       { id: "zen", label: "Toggle Zen Diff Zoom", category: "View", shortcut: "Ctrl+Shift+Z", run: () => toggleZenDiff() },
@@ -713,7 +1240,32 @@ export function App() {
           void refreshDoctor(summary?.rootPath);
         },
       },
+      {
+        id: "check-updates",
+        label: "Check for Updates",
+        category: "App",
+        run: () => {
+          void checkForUpdates(true);
+        },
+      },
     ];
+
+    const installRel =
+      updateStatus.state === "available"
+        ? updateStatus.release
+        : updateStatus.state === "failed"
+          ? updateStatus.release
+          : null;
+    if (installRel) {
+      list.push({
+        id: "install-update",
+        label: `Install Update v${installRel.version} & Restart`,
+        category: "App",
+        run: () => {
+          void installAvailableUpdate();
+        },
+      });
+    }
 
     if (activeProjectRoot) {
       list.push({
@@ -778,6 +1330,9 @@ export function App() {
     showToast,
     summary,
     toggleZenDiff,
+    updateStatus,
+    checkForUpdates,
+    installAvailableUpdate,
   ]);
 
   const handleDryRun = async () => {
@@ -842,15 +1397,50 @@ export function App() {
     >
       {/* Top Toolbar */}
       <header className="topbar">
-        <div className="brand-group">
+        <div className="brand-group" title="gCosmos — Visual Git Observatory">
           <BrandLogo size={28} />
-          <div>
-            <div className="brand-title">gCosmos</div>
-            <div className="brand-subtitle">Visual Git Observatory</div>
-          </div>
         </div>
 
         <div className="mode-tabs">
+          <button
+            className={`mode-tab ${activeView === "live" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("live");
+            }}
+          >
+            <Radio size={13} /> Live
+            {(() => {
+              const nowMs = Date.now();
+              const anyProjLive = Object.values(liveActivityByProject).some(
+                (t) => t > 0 && nowMs - t <= 180_000
+              );
+              const wts = activeKey ? worktreesByProject[activeKey] ?? [] : [];
+              const anyWtLive = wts.some((w) => {
+                const best = Math.max(
+                  liveActivityByWorktree[normalizeProjectKey(w.path)] ?? 0,
+                  (w.lastActivityEpoch ?? 0) * 1000
+                );
+                return best > 0 && nowMs - best <= 180_000;
+              });
+              return anyProjLive || anyWtLive ? (
+                <span className="pr-check-dot" style={{ background: "#34d399" }} />
+              ) : null;
+            })()}
+          </button>
+          <button
+            className={`mode-tab ${activeView === "history" ? "active" : ""}`}
+            onClick={() => {
+              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
+                selectProjectTab(activeProjectRoot, { kind: "main" });
+              }
+              setActiveView("history");
+            }}
+          >
+            <GitBranch size={13} /> History
+          </button>
           <button
             className={`mode-tab ${activeView === "constellation" ? "active" : ""}`}
             onClick={() => {
@@ -858,6 +1448,7 @@ export function App() {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
               }
               setActiveView("constellation");
+              if (activeProjectRoot) void refreshProjectStacks(activeProjectRoot);
             }}
           >
             <Activity size={13} /> Constellation
@@ -950,6 +1541,44 @@ export function App() {
         </form>
 
         <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+          {updateStatus.state === "available" && (
+            <button
+              className="update-pill available"
+              onClick={() => void installAvailableUpdate()}
+              title={`Click to auto-update to gCosmos v${updateStatus.release.version} and restart\n${updateStatus.release.releaseNotes || ""}`}
+            >
+              <ArrowDownCircle size={13} />
+              <span>Update v{updateStatus.release.version}</span>
+            </button>
+          )}
+          {updateStatus.state === "downloading" && (
+            <div
+              className="update-pill busy"
+              title={`Downloading gCosmos v${updateStatus.release.version}...`}
+            >
+              <RefreshCw size={12} className="spin" />
+              <span>Updating v{updateStatus.release.version}...</span>
+            </div>
+          )}
+          {updateStatus.state === "installing" && (
+            <div
+              className="update-pill installing"
+              title={`Restarting into gCosmos v${updateStatus.release.version}...`}
+            >
+              <RefreshCw size={12} className="spin" />
+              <span>Restarting v{updateStatus.release.version}...</span>
+            </div>
+          )}
+          {updateStatus.state === "failed" && updateStatus.release && (
+            <button
+              className="update-pill failed"
+              onClick={() => void installAvailableUpdate()}
+              title={`Auto-update failed: ${updateStatus.message}\nClick to retry v${updateStatus.release.version}`}
+            >
+              <AlertTriangle size={12} />
+              <span>Retry v{updateStatus.release.version}</span>
+            </button>
+          )}
           <button className="btn" disabled={!summary || loading} onClick={() => summary && void runMutation(() => fetchRemote(summary.rootPath, null))} title="Fetch">
             <CloudDownload size={14} />
           </button>
@@ -1179,7 +1808,7 @@ export function App() {
           loading={loading}
           preferredTerminal={settings.preferredTerminal}
           onSwitchRepo={(p) => {
-            setActiveView("constellation");
+            setActiveView("history");
             if (activeProjectRoot && normalizeProjectKey(p) !== normalizeProjectKey(activeProjectRoot)) {
               selectProjectTab(activeProjectRoot, { kind: "worktree", path: p });
             } else {
@@ -1211,13 +1840,337 @@ export function App() {
         />
       )}
 
-      {activeView === "constellation" && (
-        <div className={`main-workspace ${zenDiff ? "zen-inspector" : ""}`}>
-          {!zenDiff && (
+      {(activeView === "live" || activeView === "history" || activeView === "constellation") && (() => {
+        const projectWorktrees = activeKey ? worktreesByProject[activeKey] ?? [] : [];
+        const linkedWorktrees = projectWorktrees.filter((w) => !w.isMain);
+        const wtOids: Record<string, string> = {};
+        for (const wt of linkedWorktrees) {
+          if (wt.headOid) {
+            wtOids[wt.headOid] =
+              wt.branch ??
+              wt.path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ??
+              wt.path;
+          }
+        }
+        const nowSec = Math.floor(Date.now() / 1000);
+        const isWtLiveTop = (wt: (typeof projectWorktrees)[number]) => {
+          const observedMs = liveActivityByWorktree[normalizeProjectKey(wt.path)] ?? 0;
+          const diskMs = (wt.lastActivityEpoch ?? 0) * 1000;
+          const best = Math.max(observedMs, diskMs);
+          return best > 0 && nowSec * 1000 - best <= 180_000;
+        };
+        const activeWtObj =
+          currentProjectTab.kind === "worktree"
+            ? projectWorktrees.find(
+                (w) => normalizeProjectKey(w.path) === normalizeProjectKey(currentProjectTab.path)
+              ) ?? null
+            : projectWorktrees.find((w) => w.isMain) ?? null;
+        const matchingPr =
+          summary?.headRef
+            ? activePrList.find((p) => p.headRef === summary.headRef) ?? null
+            : null;
+        if (activeView === "live") {
+          return (
+            <LiveWorkspace
+              projectRoot={activeProjectRoot}
+              summary={summary}
+              worktrees={projectWorktrees}
+              allBranches={summary?.localBranches ?? []}
+              currentTab={currentProjectTab}
+              liveActivityByWorktree={liveActivityByWorktree}
+              workingTree={workingTree}
+              selectedFile={selectedWorkingFile}
+              activeDiff={activeWorkingDiff}
+              activeImage={activeImageDiff}
+              selectedCommitOid={selectedCommitOid}
+              commitDetail={commitDetail}
+              commitFileDiff={commitFileDiff}
+              branchNetSummary={branchNetSummary}
+              branchFileDiff={branchFileDiff}
+              liveSummaryMode={liveSummaryMode}
+              diffViewMode={diffViewMode}
+              zenDiff={zenDiff}
+              isLive={Boolean(activeWtObj && isWtLiveTop(activeWtObj))}
+              latestRows={layout?.rows ?? []}
+              liveEvents={liveEvents}
+              matchingPr={matchingPr}
+              activeWorktree={activeWtObj}
+              onSelectTab={selectProjectTab}
+              onCheckoutBranch={(branchName) =>
+                summary && void runMutation(() => checkoutBranch(summary.rootPath, branchName))
+              }
+              onSelectFile={(file) => {
+                selectWorkingFile(file);
+                if (summary) void loadWorkingDiff(summary.rootPath, file);
+              }}
+              onChangeSummaryMode={setLiveSummaryMode}
+              onSelectBranchFile={(filePath) => {
+                if (!summary || !branchNetSummary) return;
+                void getRangeFileDiff(
+                  summary.rootPath,
+                  branchNetSummary.baseOid,
+                  branchNetSummary.headOid,
+                  filePath
+                )
+                  .then((res) => setBranchFileDiff(res.diff, res.commandEvent))
+                  .catch((err) => setError(String(err)));
+              }}
+              onSelectCommit={(oid) => {
+                setLiveSummaryMode("perCommit");
+                selectCommit(oid);
+              }}
+              onSelectCommitFile={(oid, filePath) => {
+                if (!summary) return;
+                void getCommitFileDiff(summary.rootPath, oid, filePath)
+                  .then((res) => setCommitFileDiff(res.diff, res.commandEvent))
+                  .catch((err) => setError(String(err)));
+              }}
+              onStageFile={(path) => summary && void runMutation(() => stageFiles(summary.rootPath, [path]))}
+              onOpenTerminal={(p) =>
+                void openExternalApp(p, settings.preferredTerminal)
+                  .then((msg) => showToast("info", msg))
+                  .catch((err) => setError(String(err)))
+              }
+              onOpenStaging={() => setActiveView("staging")}
+              onOpenPr={(num) => activeProjectRoot && selectProjectTab(activeProjectRoot, { kind: "pr", number: num })}
+              onJumpWorktree={(ev) => {
+                const targetProj = ev.projectRoot || activeProjectRoot;
+                if (targetProj) {
+                  selectProjectTab(
+                    targetProj,
+                    ev.isMain ? { kind: "main" } : { kind: "worktree", path: ev.worktreePath }
+                  );
+                }
+              }}
+              onModeChange={setDiffViewMode}
+              onToggleZen={toggleZenDiff}
+            />
+          );
+        }
+        if (activeView === "constellation") {
+          const projectStacks = activeKey ? stackBranchesByProject[activeKey] ?? [] : [];
+          return (
+            <ConstellationCanvas
+              summary={summary}
+              layout={layout}
+              worktrees={projectWorktrees}
+              prs={activePrList}
+              stacks={projectStacks}
+              stashes={stashes}
+              liveActivityByWorktree={liveActivityByWorktree}
+              commitDetail={commitDetail}
+              onRefresh={() => {
+                if (activeProjectRoot) {
+                  void loadRepo(activeProjectRoot, undefined, true);
+                  void refreshProjectWorktrees(activeProjectRoot);
+                  void refreshProjectStacks(activeProjectRoot);
+                  void refreshProjectPrs(activeProjectRoot);
+                }
+              }}
+              onFocusWorktree={(wtPath, isMain, view) => {
+                if (activeProjectRoot) {
+                  selectProjectTab(
+                    activeProjectRoot,
+                    isMain ? { kind: "main" } : { kind: "worktree", path: wtPath }
+                  );
+                }
+                setActiveView(view);
+              }}
+              onOpenTerminal={(p) =>
+                void openExternalApp(p, settings.preferredTerminal)
+                  .then((msg) => showToast("info", msg))
+                  .catch((err) => setError(String(err)))
+              }
+              onCheckoutBranch={(branchName) =>
+                summary && void runMutation(() => checkoutBranch(summary.rootPath, branchName))
+              }
+              onSpawnWorktree={(branchName) => {
+                if (!activeProjectRoot) return;
+                const slug = branchName.replace(/[^a-zA-Z0-9_-]+/g, "-") || "wt";
+                const wtPath = `${activeProjectRoot}-${slug}`;
+                void runMutation(() => addWorktree(activeProjectRoot, wtPath, branchName, false, null)).then((ok) => {
+                  if (ok) void refreshProjectWorktrees(activeProjectRoot);
+                });
+              }}
+              onOpenPrTab={(num) =>
+                activeProjectRoot && selectProjectTab(activeProjectRoot, { kind: "pr", number: num })
+              }
+              onOpenPrWorktree={(pr) => {
+                if (!activeProjectRoot) return;
+                const slug = pr.headRef.replace(/[^a-zA-Z0-9_-]+/g, "-") || "pr";
+                const wtPath = `${activeProjectRoot}-pr-${pr.number}-${slug}`;
+                void runMutation(() =>
+                  openPrWorktree(activeProjectRoot, pr.number, pr.headRef, wtPath)
+                ).then((ok) => {
+                  if (ok) void refreshProjectWorktrees(activeProjectRoot);
+                });
+              }}
+              onSelectCommit={(oid) => selectCommit(oid)}
+              onCherryPick={(oid) =>
+                summary && void runMutation(() => cherryPickCommit(summary.rootPath, oid))
+              }
+              onRevertCommit={(oid) =>
+                summary && void runMutation(() => revertCommit(summary.rootPath, oid))
+              }
+              onOpenHistoryCommit={(oid) => {
+                selectCommit(oid);
+                setActiveView("history");
+              }}
+              onApplyStash={(ref) =>
+                summary && void runMutation(() => applyStash(summary.rootPath, ref, true))
+              }
+              onDropStash={(ref) =>
+                summary && void runMutation(() => dropStash(summary.rootPath, ref))
+              }
+              onFetchRemotes={() =>
+                summary && void runMutation(() => fetchRemote(summary.rootPath, null))
+              }
+            />
+          );
+        }
+        return (
+        <div className={`main-workspace ${zenDiff ? "zen-inspector" : !inspectorVisible ? "no-inspector" : ""}`}>
+          {!zenDiff && (() => {
+            const wtByBranch = new Map(
+              linkedWorktrees
+                .filter((w) => Boolean(w.branch))
+                .map((w) => [w.branch as string, w])
+            );
+            const allBranches = summary?.localBranches ?? [];
+            const q = branchFilter.trim().toLowerCase();
+            const isWtLive = isWtLiveTop;
+            const liveWtCount = projectWorktrees.filter(isWtLive).length;
+            const filteredWts = projectWorktrees
+              .filter(
+                (w) =>
+                  !q ||
+                  (w.branch ?? "").toLowerCase().includes(q) ||
+                  w.path.toLowerCase().includes(q)
+              )
+              .sort((a, b) => {
+                const aLive = isWtLive(a);
+                const bLive = isWtLive(b);
+                if (aLive !== bLive) return aLive ? -1 : 1;
+                if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+                return (a.branch ?? a.path).localeCompare(b.branch ?? b.path);
+              });
+            const sortedBranches = allBranches
+              .filter((b) => !q || b.name.toLowerCase().includes(q))
+              .sort((a, b) => {
+                if (a.isHead !== b.isHead) return a.isHead ? -1 : 1;
+                const aWt = wtByBranch.has(a.name);
+                const bWt = wtByBranch.has(b.name);
+                if (aWt !== bWt) return aWt ? -1 : 1;
+                return a.name.localeCompare(b.name);
+              });
+
+            return (
             <aside className="sidebar">
+              {(allBranches.length + linkedWorktrees.length) > 6 && (
+                <div className="projects-search-wrap" style={{ margin: 0 }}>
+                  <Search size={11} color="var(--text-muted)" />
+                  <input
+                    className="projects-search-input"
+                    placeholder="Filter branches & worktrees..."
+                    value={branchFilter}
+                    onChange={(e) => setBranchFilter(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {activeProjectRoot && projectWorktrees.length > 1 && (
+                <div>
+                  <div
+                    className="section-header"
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setWorktreesExpanded((v) => !v)}
+                  >
+                    <span>
+                      {worktreesExpanded || q ? "▾" : "▸"} Worktrees ({projectWorktrees.length})
+                    </span>
+                    {liveWtCount > 0 && (
+                      <span className="badge badge-emerald">{liveWtCount} LIVE</span>
+                    )}
+                  </div>
+                  {(worktreesExpanded || q) && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      {filteredWts.map((wt) => {
+                        const isSelected = wt.isMain
+                          ? currentProjectTab.kind === "main"
+                          : currentProjectTab.kind === "worktree" &&
+                            normalizeProjectKey(currentProjectTab.path) ===
+                              normalizeProjectKey(wt.path);
+                        const wtLabel =
+                          wt.branch ??
+                          wt.path.replace(/\\/g, "/").split("/").filter(Boolean).pop() ??
+                          wt.path;
+                        const live = isWtLive(wt);
+                        return (
+                          <div
+                            key={wt.path}
+                            className={`list-item ${isSelected ? "active" : ""} ${live ? "live-lit" : ""}`}
+                            title={wt.path}
+                            onClick={() =>
+                              selectProjectTab(
+                                activeProjectRoot,
+                                wt.isMain ? { kind: "main" } : { kind: "worktree", path: wt.path }
+                              )
+                            }
+                          >
+                            <span style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {live ? (
+                                <span className="pr-check-dot" style={{ background: "#34d399" }} />
+                              ) : (
+                                <Layers size={11} color={wt.isMain ? "var(--accent-coral)" : "var(--accent-violet)"} />
+                              )}
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", fontWeight: live ? 700 : undefined }}>{wtLabel}</span>
+                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                              {(wt.dirtyCount ?? 0) > 0 && (
+                                <span className="badge badge-coral">{wt.dirtyCount}M</span>
+                              )}
+                              {live ? (
+                                <span className="badge badge-emerald">LIVE</span>
+                              ) : (
+                                <>
+                                  {(() => {
+                                    const wtMs = Math.max(
+                                      liveActivityByWorktree[normalizeProjectKey(wt.path)] ?? 0,
+                                      (wt.lastActivityEpoch ?? 0) * 1000
+                                    );
+                                    if (wtMs <= 0) return null;
+                                    const diff = Math.max(0, Math.floor((Date.now() - wtMs) / 1000));
+                                    const el =
+                                      diff < 60
+                                        ? `${diff}s`
+                                        : diff < 3600
+                                          ? `${Math.floor(diff / 60)}m`
+                                          : diff < 86400
+                                            ? `${Math.floor(diff / 3600)}h`
+                                            : `${Math.floor(diff / 86400)}d`;
+                                    return (
+                                      <span className="mono" style={{ fontSize: 9.5, color: "var(--text-muted)" }}>
+                                        {el}
+                                      </span>
+                                    );
+                                  })()}
+                                  <span className={`badge ${wt.isMain ? "badge-coral" : "badge-violet"}`}>
+                                    {wt.isMain ? "MAIN" : wt.branch ? "WT" : "DETACHED"}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <div className="section-header">
-                  <span>Local Branches ({summary?.localBranches.length ?? 0})</span>
+                  <span>Local Branches ({allBranches.length})</span>
                   <button className="btn-icon" title="New Branch" onClick={() => setNewBranchOpen((v) => !v)}>
                     <Plus size={12} />
                   </button>
@@ -1249,20 +2202,63 @@ export function App() {
                   </form>
                 )}
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  {(summary?.localBranches ?? []).map((b) => (
+                  {sortedBranches.map((b) => {
+                    const linkedWt = wtByBranch.get(b.name);
+                    const isBranchLive = Boolean(linkedWt && isWtLive(linkedWt));
+                    return (
                     <div
                       key={b.fullName}
-                      className={`list-item ${b.isHead ? "active" : ""}`}
-                      onClick={() => !b.isHead && summary && void runMutation(() => checkoutBranch(summary.rootPath, b.name))}
+                      className={`list-item ${b.isHead ? "active" : ""} ${isBranchLive ? "live-lit" : ""}`}
+                      title={
+                        linkedWt
+                          ? `Checked out in worktree ${linkedWt.path} — Click to switch`
+                          : b.isHead
+                            ? `Current branch (${b.name})`
+                            : `Click to checkout ${b.name}`
+                      }
+                      onClick={() => {
+                        if (b.isHead) return;
+                        if (linkedWt && activeProjectRoot) {
+                          selectProjectTab(activeProjectRoot, { kind: "worktree", path: linkedWt.path });
+                        } else if (summary) {
+                          void runMutation(() => checkoutBranch(summary.rootPath, b.name));
+                        }
+                      }}
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden", textOverflow: "ellipsis" }}>
-                        <GitBranch size={12} /> {b.name}
+                        {linkedWt ? (
+                          <Layers size={11} color="var(--accent-violet)" />
+                        ) : (
+                          <GitBranch size={12} />
+                        )}
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{b.name}</span>
                       </span>
                       <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                         {b.isHead ? (
                           <span className="badge badge-coral">HEAD</span>
+                        ) : linkedWt ? (
+                          <span className="badge badge-violet">WT</span>
                         ) : (
                           <>
+                            {activeProjectRoot && (
+                              <button
+                                className="btn-icon"
+                                title={`Open ${b.name} in New Worktree`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const slug = b.name.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "wt";
+                                  const wtPath = `${activeProjectRoot}-${slug}`;
+                                  void runMutation(() => addWorktree(activeProjectRoot, wtPath, b.name, false, null)).then(async (ok) => {
+                                    if (ok) {
+                                      await refreshProjectWorktrees(activeProjectRoot);
+                                      selectProjectTab(activeProjectRoot, { kind: "worktree", path: wtPath });
+                                    }
+                                  });
+                                }}
+                              >
+                                <Layers size={11} color="var(--accent-violet)" />
+                              </button>
+                            )}
                             <button
                               className="btn-icon"
                               title={`Merge ${b.name} into HEAD`}
@@ -1287,7 +2283,8 @@ export function App() {
                         )}
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
 
@@ -1389,100 +2386,128 @@ export function App() {
                 </div>
               </div>
             </aside>
-          )}
+            );
+          })()}
 
           {!zenDiff && (
-            <main className="canvas-pane">
-              <div className="canvas-toolbar">
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Activity size={14} color="#FB923C" />
-                  <strong>Constellation</strong>
-                  <div className="mode-tabs" style={{ padding: 1 }}>
-                    {(["macro", "standard", "micro"] as ZoomOrbit[]).map((orbit) => (
+                <main className="canvas-pane">
+                  <div className="canvas-toolbar">
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <GitBranch size={14} color="#FB923C" />
+                      <strong>Git History</strong>
+                      <div className="mode-tabs" style={{ padding: 1 }}>
+                        {(["macro", "standard", "micro"] as ZoomOrbit[]).map((orbit) => (
+                          <button
+                            key={orbit}
+                            className={`mode-tab ${zoomOrbit === orbit ? "active" : ""}`}
+                            style={{ padding: "3px 8px", fontSize: 11, textTransform: "capitalize" }}
+                            onClick={() => setZoomOrbit(orbit)}
+                          >
+                            {orbit}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="mode-tabs" style={{ padding: 1 }} title="Graph Ref Scope">
+                        {(["current", "local", "all"] as const).map((sc) => (
+                          <button
+                            key={sc}
+                            className={`mode-tab ${graphScope === sc ? "active" : ""}`}
+                            style={{ padding: "3px 8px", fontSize: 11, textTransform: "capitalize" }}
+                            onClick={() => {
+                              setGraphScope(sc);
+                              if (summary) void loadRepo(summary.rootPath, undefined, true);
+                            }}
+                          >
+                            {sc}
+                          </button>
+                        ))}
+                      </div>
+                      {layout && (
+                        <span className="badge badge-violet">
+                          {filteredRows.length} commits
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <Search size={13} color="#64748B" />
+                      <input
+                        className="repo-input"
+                        style={{ width: 170, padding: "4px 8px", fontSize: 11 }}
+                        placeholder="Filter commits..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                      />
                       <button
-                        key={orbit}
-                        className={`mode-tab ${zoomOrbit === orbit ? "active" : ""}`}
-                        style={{ padding: "3px 8px", fontSize: 11, textTransform: "capitalize" }}
-                        onClick={() => setZoomOrbit(orbit)}
+                        className={`btn-icon ${inspectorVisible ? "btn-active" : ""}`}
+                        title={inspectorVisible ? "Hide Commit Inspector" : "Show Commit Inspector"}
+                        onClick={toggleInspectorVisible}
                       >
-                        {orbit}
+                        <PanelRight size={14} />
                       </button>
-                    ))}
+                    </div>
                   </div>
-                  {layout && (
-                    <span className="badge badge-violet">
-                      {filteredRows.length} commits · {layout.maxLanes} lanes
-                    </span>
-                  )}
-                </div>
 
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <Search size={13} color="#64748B" />
-                  <input
-                    className="repo-input"
-                    style={{ width: 190, padding: "4px 8px", fontSize: 11 }}
-                    placeholder="Filter commits..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                  />
-                </div>
-              </div>
+                  {ghostTargetOid && dryRunPreview && (
+                    <div className="ghost-hud">
+                      <Sparkles size={14} color="#A855F7" />
+                      <span>
+                        Ghost Preview ({dryRunPreview.headRef.slice(0, 12)} →{" "}
+                        {dryRunPreview.baseRef.slice(0, 12)}):
+                      </span>
+                      {dryRunPreview.outcome.kind === "cleanMerge" && (
+                        <span className="badge badge-emerald">
+                          Clean Merge ({dryRunPreview.durationMs}ms) — Release to Merge
+                        </span>
+                      )}
+                      {dryRunPreview.outcome.kind === "conflicts" && (
+                        <span className="badge badge-rose">
+                          {dryRunPreview.outcome.conflictedPaths.length} Conflicts (
+                          {dryRunPreview.outcome.conflictedPaths.slice(0, 2).join(", ")})
+                        </span>
+                      )}
+                    </div>
+                  )}
 
-              {ghostTargetOid && dryRunPreview && (
-                <div className="ghost-hud">
-                  <Sparkles size={14} color="#A855F7" />
-                  <span>
-                    Ghost Preview ({dryRunPreview.headRef.slice(0, 12)} →{" "}
-                    {dryRunPreview.baseRef.slice(0, 12)}):
-                  </span>
-                  {dryRunPreview.outcome.kind === "cleanMerge" && (
-                    <span className="badge badge-emerald">
-                      Clean Merge ({dryRunPreview.durationMs}ms) — Release to Merge
-                    </span>
-                  )}
-                  {dryRunPreview.outcome.kind === "conflicts" && (
-                    <span className="badge badge-rose">
-                      {dryRunPreview.outcome.conflictedPaths.length} Conflicts (
-                      {dryRunPreview.outcome.conflictedPaths.slice(0, 2).join(", ")})
-                    </span>
-                  )}
-                </div>
+                  <div className="graph-scroll">
+                    {layout ? (
+                      <ConstellationGraph
+                        layout={layout}
+                        filteredRows={filteredRows}
+                        macroCapsules={macroCapsules}
+                        zoomOrbit={zoomOrbit}
+                        expandedCapsuleIds={expandedCapsuleIds}
+                        isFiltered={searchQuery.trim().length > 0}
+                        selectedOid={selectedCommitOid}
+                        ghostTargetOid={ghostTargetOid}
+                        worktreeOids={wtOids}
+                        onSelect={(oid) => {
+                          selectCommit(oid);
+                          if (!inspectorVisible) toggleInspectorVisible();
+                        }}
+                        onToggleCapsule={toggleCapsuleExpanded}
+                        onDragSourceStart={(refLabel, oid) => {
+                          dragSourceRef.current = { refLabel, oid };
+                        }}
+                        onGhostHover={handleGhostHover}
+                        onGhostEnd={clearGhostDrag}
+                        onGhostDrop={handleGhostDrop}
+                      />
+                    ) : loading ? (
+                      <div style={{ padding: 24, color: "var(--accent-coral)" }}>
+                        Loading repository constellation...
+                      </div>
+                    ) : (
+                      <div style={{ padding: 24, color: "var(--text-muted)" }}>
+                        Open a local repository to render the Living Constellation.
+                      </div>
+                    )}
+                  </div>
+                </main>
               )}
 
-              <div className="graph-scroll">
-                {layout ? (
-                  <ConstellationGraph
-                    layout={layout}
-                    filteredRows={filteredRows}
-                    macroCapsules={macroCapsules}
-                    zoomOrbit={zoomOrbit}
-                    expandedCapsuleIds={expandedCapsuleIds}
-                    isFiltered={searchQuery.trim().length > 0}
-                    selectedOid={selectedCommitOid}
-                    ghostTargetOid={ghostTargetOid}
-                    onSelect={selectCommit}
-                    onToggleCapsule={toggleCapsuleExpanded}
-                    onDragSourceStart={(refLabel, oid) => {
-                      dragSourceRef.current = { refLabel, oid };
-                    }}
-                    onGhostHover={handleGhostHover}
-                    onGhostEnd={clearGhostDrag}
-                    onGhostDrop={handleGhostDrop}
-                  />
-                ) : loading ? (
-                  <div style={{ padding: 24, color: "var(--accent-coral)" }}>
-                    Loading repository constellation...
-                  </div>
-                ) : (
-                  <div style={{ padding: 24, color: "var(--text-muted)" }}>
-                    Open a local repository to render the Living Constellation.
-                  </div>
-                )}
-              </div>
-            </main>
-          )}
-
-          <aside className="inspector">
+              {(inspectorVisible || zenDiff) && (
+                <aside className="inspector">
             <div>
               <div className="section-header">
                 <span>Commit Inspector</span>
@@ -1608,8 +2633,10 @@ export function App() {
               </div>
             )}
           </aside>
+              )}
         </div>
-      )}
+        );
+      })()}
             </>
           )}
 
@@ -1666,7 +2693,7 @@ export function App() {
 
       {cloneInitOpen && (
         <CloneInitModal
-          defaultParentDir={workspacePath}
+          defaultParentDir={settings.workspaceFolders[0]?.path ?? settings.workspacePath}
           loading={loading}
           onClose={() => setCloneInitOpen(false)}
           onClone={async (url, destination) => {
@@ -1677,7 +2704,9 @@ export function App() {
               showToast("success", res.summary);
               setCloneInitOpen(false);
               await loadRepo(destination);
-              scanWorkspaceRepos(workspacePath).then(setWorkspaceRepos).catch(() => {});
+              scanWorkspaceFolders(useAppStore.getState().settings.workspaceFolders)
+                .then(setReposByFolderId)
+                .catch(() => {});
             } catch (err) {
               setError(String(err));
             } finally {
@@ -1692,7 +2721,9 @@ export function App() {
               showToast("success", res.summary);
               setCloneInitOpen(false);
               await loadRepo(path);
-              scanWorkspaceRepos(workspacePath).then(setWorkspaceRepos).catch(() => {});
+              scanWorkspaceFolders(useAppStore.getState().settings.workspaceFolders)
+                .then(setReposByFolderId)
+                .catch(() => {});
             } catch (err) {
               setError(String(err));
             } finally {

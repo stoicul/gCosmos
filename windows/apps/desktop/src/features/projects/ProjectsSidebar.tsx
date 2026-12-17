@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   FolderGit2,
+  FolderPlus,
+  FolderTree,
   GitBranch,
-  GitPullRequest,
-  Layers,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -11,9 +13,11 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Trash2,
   X,
 } from "lucide-react";
-import type { ProjectTabRef } from "../../bridge/types";
+import { pickFolderDialog } from "../../bridge/gcosmosBridge";
+import type { ProjectTabRef, RepoSummary, WorkspaceFolder } from "../../bridge/types";
 import { useAppStore } from "../../stores/appStore";
 import {
   ACCENT_SWATCHES,
@@ -30,32 +34,68 @@ interface ContextPopoverState {
   y: number;
 }
 
+interface SpaceContextMenuState {
+  folder: WorkspaceFolder;
+  x: number;
+  y: number;
+}
+
+function relativeSubfolderHint(repoRoot: string, folderRoot: string): string | null {
+  const normRepo = normalizeProjectKey(repoRoot);
+  const normFolder = normalizeProjectKey(folderRoot);
+  if (!normRepo.startsWith(`${normFolder}/`)) return null;
+  const rel = normRepo.slice(normFolder.length + 1);
+  const parts = rel.split("/").filter(Boolean);
+  if (parts.length <= 1) return null;
+  return parts.slice(0, -1).join("/");
+}
+
 export const ProjectsSidebar: React.FC<{
   onSelectProject: (rootPath: string) => void;
   onSelectTab: (projectRoot: string, tab: ProjectTabRef) => void;
   onRescanWorkspace: () => void;
-}> = ({ onSelectProject, onSelectTab, onRescanWorkspace }) => {
+}> = ({ onSelectProject, onRescanWorkspace }) => {
   const workspaceRepos = useAppStore((s) => s.workspaceRepos);
+  const reposByFolderId = useAppStore((s) => s.reposByFolderId);
   const activeProjectRoot = useAppStore((s) => s.activeProjectRoot);
   const worktreesByProject = useAppStore((s) => s.worktreesByProject);
   const prsByProject = useAppStore((s) => s.prsByProject);
-  const activeTabByProject = useAppStore((s) => s.activeTabByProject);
   const settings = useAppStore((s) => s.settings);
+  const activeView = useAppStore((s) => s.activeView);
+  const activeTabByProject = useAppStore((s) => s.activeTabByProject);
+  const summaryHeadRef = useAppStore((s) => s.summary?.headRef ?? null);
+  const showOlderInLive = useAppStore((s) => s.showOlderInLive);
+  const setShowOlderInLive = useAppStore((s) => s.setShowOlderInLive);
+  const liveActivityByProject = useAppStore((s) => s.liveActivityByProject);
+  const liveActivityByWorktree = useAppStore((s) => s.liveActivityByWorktree);
 
   const toggleSidebarCollapsed = useAppStore((s) => s.toggleSidebarCollapsed);
   const setProjectAppearance = useAppStore((s) => s.setProjectAppearance);
+  const addWorkspaceFolder = useAppStore((s) => s.addWorkspaceFolder);
+  const removeWorkspaceFolder = useAppStore((s) => s.removeWorkspaceFolder);
+  const toggleWorkspaceFolderCollapsed = useAppStore(
+    (s) => s.toggleWorkspaceFolderCollapsed
+  );
+  const updateWorkspaceFolder = useAppStore((s) => s.updateWorkspaceFolder);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const setCloneInitOpen = useAppStore((s) => s.setCloneInitOpen);
 
   const [filter, setFilter] = useState("");
   const [rescanning, setRescanning] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextPopoverState | null>(null);
+  const [spaceCtxMenu, setSpaceCtxMenu] = useState<SpaceContextMenuState | null>(null);
 
   useEffect(() => {
-    if (!ctxMenu) return;
-    const onDown = () => setCtxMenu(null);
+    if (!ctxMenu && !spaceCtxMenu) return;
+    const onDown = () => {
+      setCtxMenu(null);
+      setSpaceCtxMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setCtxMenu(null);
+      if (e.key === "Escape") {
+        setCtxMenu(null);
+        setSpaceCtxMenu(null);
+      }
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -63,18 +103,52 @@ export const ProjectsSidebar: React.FC<{
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [ctxMenu]);
+  }, [ctxMenu, spaceCtxMenu]);
 
-  const filteredRepos = useMemo(() => {
+  const matchesFilter = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return workspaceRepos;
-    return workspaceRepos.filter(
-      (r) =>
-        r.repoName.toLowerCase().includes(q) ||
-        (r.headRef ?? "").toLowerCase().includes(q) ||
-        r.rootPath.toLowerCase().includes(q)
-    );
-  }, [filter, workspaceRepos]);
+    return (r: RepoSummary) =>
+      !q ||
+      r.repoName.toLowerCase().includes(q) ||
+      (r.headRef ?? "").toLowerCase().includes(q) ||
+      r.rootPath.toLowerCase().includes(q);
+  }, [filter]);
+
+  const isRepoActiveInLive = useMemo(() => {
+    const nowMs = Date.now();
+    const cutoffSec = Math.floor(nowMs / 1000) - 48 * 3600;
+    return (r: RepoSummary) => {
+      if (showOlderInLive) return true;
+      const key = normalizeProjectKey(r.rootPath);
+      const pObsSec = Math.floor((liveActivityByProject[key] ?? 0) / 1000);
+      if (Math.max(pObsSec, r.lastActivityEpoch ?? 0) >= cutoffSec) return true;
+      const wts = worktreesByProject[key] ?? [];
+      return wts.some((w) => {
+        const obsSec = Math.floor((liveActivityByWorktree[normalizeProjectKey(w.path)] ?? 0) / 1000);
+        return Math.max(obsSec, w.lastActivityEpoch ?? 0) >= cutoffSec;
+      });
+    };
+  }, [liveActivityByProject, liveActivityByWorktree, showOlderInLive, worktreesByProject]);
+
+  const activeLiveRepoCount = useMemo(
+    () => workspaceRepos.filter(isRepoActiveInLive).length,
+    [isRepoActiveInLive, workspaceRepos]
+  );
+
+  const filteredRepos = useMemo(
+    () => workspaceRepos.filter(matchesFilter),
+    [matchesFilter, workspaceRepos]
+  );
+
+  const handleAddSpace = async () => {
+    const chosen = await pickFolderDialog(settings.workspaceFolders[0]?.path);
+    if (chosen) {
+      addWorkspaceFolder(chosen);
+      onRescanWorkspace();
+    } else {
+      setSettingsOpen(true, "git");
+    }
+  };
 
   const activeKey = activeProjectRoot ? normalizeProjectKey(activeProjectRoot) : null;
 
@@ -325,6 +399,13 @@ export const ProjectsSidebar: React.FC<{
         <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
           <button
             className="btn-icon"
+            title="Add Space / Workspace Folder"
+            onClick={() => void handleAddSpace()}
+          >
+            <FolderPlus size={13} />
+          </button>
+          <button
+            className="btn-icon"
             title="Clone or Initialize Repo"
             onClick={() => setCloneInitOpen(true)}
           >
@@ -358,109 +439,246 @@ export const ProjectsSidebar: React.FC<{
         />
       </div>
 
+      {activeView === "live" && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "0 10px 7px",
+            fontSize: 10.5,
+            color: "var(--text-muted)",
+          }}
+        >
+          <span>
+            {showOlderInLive
+              ? `All repos (${workspaceRepos.length})`
+              : `Active ≤ 2d (${activeLiveRepoCount})`}
+          </span>
+          <button
+            type="button"
+            className={`chip-btn ${showOlderInLive ? "active" : ""}`}
+            style={{ padding: "2px 7px", fontSize: 10 }}
+            onClick={() => setShowOlderInLive(!showOlderInLive)}
+            title="Show projects untouched for more than 2 days"
+          >
+            {showOlderInLive
+              ? "Hide >2d"
+              : workspaceRepos.length - activeLiveRepoCount > 0
+                ? `+${workspaceRepos.length - activeLiveRepoCount} older`
+                : "Show >2d"}
+          </button>
+        </div>
+      )}
+
       <div className="projects-list">
-        {filteredRepos.map((repo) => {
-          const key = normalizeProjectKey(repo.rootPath);
-          const isActive = activeKey === key;
-          const resolved = resolveEffectiveAppearance(settings, repo.rootPath);
-          const prs = prsByProject[key] ?? [];
-          const wts = (worktreesByProject[key] ?? []).filter((w) => !w.isMain);
-          const currentTab = activeTabByProject[key] ?? { kind: "main" };
+        {settings.workspaceFolders.map((folder) => {
+          const rawFolderRepos = (reposByFolderId[folder.id] ?? []).filter(matchesFilter);
+          const hasFilter = filter.trim().length > 0;
+          const nowMs = Date.now();
+          const bestProjectActivityMs = (r: RepoSummary): number => {
+            const k = normalizeProjectKey(r.rootPath);
+            let best = Math.max(liveActivityByProject[k] ?? 0, (r.lastActivityEpoch ?? 0) * 1000);
+            for (const w of worktreesByProject[k] ?? []) {
+              const wtMs = Math.max(
+                liveActivityByWorktree[normalizeProjectKey(w.path)] ?? 0,
+                (w.lastActivityEpoch ?? 0) * 1000
+              );
+              if (wtMs > best) best = wtMs;
+            }
+            return best;
+          };
+          const formatElapsedCompact = (ms: number): string => {
+            const diff = Math.max(0, Math.floor((nowMs - ms) / 1000));
+            if (diff < 60) return `${diff}s`;
+            if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+            if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+            return `${Math.floor(diff / 86400)}d`;
+          };
+          const isRepoLiveNow = (r: RepoSummary) => {
+            const best = bestProjectActivityMs(r);
+            return best > 0 && nowMs - best <= 180_000;
+          };
+          const folderRepos =
+            activeView === "live" && !showOlderInLive && !hasFilter
+              ? rawFolderRepos.filter(isRepoActiveInLive).sort((a, b) => {
+                  const aLive = isRepoLiveNow(a) ? 1 : 0;
+                  const bLive = isRepoLiveNow(b) ? 1 : 0;
+                  if (aLive !== bLive) return bLive - aLive;
+                  return bestProjectActivityMs(b) - bestProjectActivityMs(a);
+                })
+              : rawFolderRepos;
+          if ((hasFilter || (activeView === "live" && !showOlderInLive)) && folderRepos.length === 0) {
+            return null;
+          }
+          const isOpen = hasFilter || !folder.isCollapsed;
+          const isSpaceLive = folderRepos.some(isRepoLiveNow);
 
           return (
-            <div key={repo.rootPath} className="project-group">
+            <div key={folder.id} className="space-group">
               <div
-                className={`project-row ${isActive ? "active" : ""}`}
-                onClick={() => onSelectProject(repo.rootPath)}
-                onContextMenu={(e) => openPopoverFor(e, repo.rootPath, repo.repoName)}
-                title={`${repo.rootPath}\nRight-click to customize colors & theme`}
-                style={
-                  isActive
-                    ? ({
-                        borderColor: resolved.accentPrimary,
-                      } as React.CSSProperties)
-                    : undefined
-                }
+                className={`space-group-header ${isSpaceLive ? "live-lit" : ""}`}
+                onClick={() => toggleWorkspaceFolderCollapsed(folder.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtxMenu(null);
+                  setSpaceCtxMenu({
+                    folder,
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 260)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 250)),
+                  });
+                }}
+                title={`${folder.path} (depth ${folder.maxDepth})\nRight-click to configure or remove Space`}
               >
-                <div className="project-row-top">
-                  <span
-                    className="project-color-dot"
-                    style={{ background: resolved.accentPrimary }}
-                  />
-                  <span className="project-row-name">{repo.repoName}</span>
-                  <div className="project-row-actions">
-                    <button
-                      className="btn-icon"
-                      title="Customize Project Theme & Colors"
-                      onClick={(e) => openPopoverFor(e, repo.rootPath, repo.repoName)}
-                    >
-                      <Palette size={11} color={resolved.hasProjectOverride ? resolved.accentPrimary : undefined} />
-                    </button>
-                  </div>
-                </div>
-                <div className="project-row-meta">
-                  <span className="project-branch-pill">
-                    <GitBranch size={10} /> {repo.headRef ?? "detached"}
+                <div className="space-group-title-wrap">
+                  {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <FolderTree size={12} color={isSpaceLive ? "#34d399" : "var(--accent-coral)"} />
+                  <span className="space-group-name" style={isSpaceLive ? { color: "#34d399" } : undefined}>
+                    {folder.name}
                   </span>
-                  {repo.dirtyCount > 0 && (
-                    <span className="project-mini-pill warn" title={`${repo.dirtyCount} uncommitted changes`}>
-                      {repo.dirtyCount}M
-                    </span>
-                  )}
-                  {prs.length > 0 && (
-                    <span className="project-mini-pill pr" title={`${prs.length} open PR(s)`}>
-                      PR {prs.length}
-                    </span>
-                  )}
-                  {wts.length > 0 && (
-                    <span className="project-mini-pill wt" title={`${wts.length} linked worktree(s)`}>
-                      WT {wts.length}
-                    </span>
-                  )}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  {isSpaceLive && <span className="pr-check-dot" style={{ background: "#34d399" }} />}
+                  <span className="space-group-count">
+                    {(reposByFolderId[folder.id] ?? []).length}
+                  </span>
                 </div>
               </div>
 
-              {isActive && (wts.length > 0 || prs.length > 0) && (
-                <div className="project-subitems">
-                  {wts.map((wt) => {
-                    const wtSelected =
-                      currentTab.kind === "worktree" &&
-                      normalizeProjectKey(currentTab.path) === normalizeProjectKey(wt.path);
-                    return (
-                      <button
-                        key={wt.path}
-                        className={`project-subitem ${wtSelected ? "active" : ""}`}
-                        onClick={() =>
-                          onSelectTab(repo.rootPath, { kind: "worktree", path: wt.path })
+              {isOpen && (
+                <div className="space-group-items">
+                  {folderRepos.length === 0 ? (
+                    <div className="muted-empty" style={{ paddingLeft: 18, fontSize: 11 }}>
+                      No repositories found (depth {folder.maxDepth})
+                    </div>
+                  ) : (
+                    folderRepos.map((repo) => {
+                      const key = normalizeProjectKey(repo.rootPath);
+                      const isActive = activeKey === key;
+                      const isLiveRepo = isRepoLiveNow(repo);
+                      const resolved = resolveEffectiveAppearance(settings, repo.rootPath);
+                      const prs = prsByProject[key] ?? [];
+                      const allWts = worktreesByProject[key] ?? [];
+                      const wts = allWts.filter((w) => !w.isMain);
+                      const relHint = relativeSubfolderHint(repo.rootPath, folder.path);
+                      const activeTab = activeTabByProject[key] ?? { kind: "main" as const };
+                      let displayedBranch = repo.headRef ?? "detached";
+                      if (isActive) {
+                        if (activeTab.kind === "worktree") {
+                          const matchWt = allWts.find(
+                            (w) => normalizeProjectKey(w.path) === normalizeProjectKey(activeTab.path)
+                          );
+                          displayedBranch = matchWt?.branch ?? summaryHeadRef ?? displayedBranch;
+                        } else if (activeTab.kind === "main") {
+                          displayedBranch = summaryHeadRef ?? displayedBranch;
                         }
-                        title={wt.path}
-                      >
-                        <Layers size={11} color="var(--accent-violet)" />
-                        <span className="project-subitem-label">
-                          WT: {wt.branch ?? "detached"}
-                        </span>
-                      </button>
-                    );
-                  })}
-                  {prs.slice(0, 6).map((pr) => {
-                    const prSelected =
-                      currentTab.kind === "pr" && currentTab.number === pr.number;
-                    return (
-                      <button
-                        key={pr.number}
-                        className={`project-subitem ${prSelected ? "active" : ""}`}
-                        onClick={() =>
-                          onSelectTab(repo.rootPath, { kind: "pr", number: pr.number })
+                      } else if (activeView === "live" && wts.length > 0) {
+                        const mainEpoch = allWts.find((w) => w.isMain)?.lastActivityEpoch ?? 0;
+                        const hottestLinked = [...wts].sort(
+                          (a, b) => (b.lastActivityEpoch ?? 0) - (a.lastActivityEpoch ?? 0)
+                        )[0];
+                        if (
+                          hottestLinked?.branch &&
+                          ((hottestLinked.lastActivityEpoch ?? 0) >= mainEpoch ||
+                            (liveActivityByWorktree[normalizeProjectKey(hottestLinked.path)] ?? 0) > 0)
+                        ) {
+                          displayedBranch = hottestLinked.branch;
                         }
-                        title={`PR #${pr.number}: ${pr.title}`}
-                      >
-                        <GitPullRequest size={11} color="#34d399" />
-                        <span className="project-subitem-label">
-                          #{pr.number} {pr.title}
-                        </span>
-                      </button>
-                    );
-                  })}
+                      }
+
+                      return (
+                        <div key={`${folder.id}:${repo.rootPath}`} className="project-group">
+                          <div
+                            className={`project-row ${isActive ? "active" : ""} ${isLiveRepo ? "live-lit" : ""}`}
+                            onClick={() => onSelectProject(repo.rootPath)}
+                            onContextMenu={(e) => {
+                              setSpaceCtxMenu(null);
+                              openPopoverFor(e, repo.rootPath, repo.repoName);
+                            }}
+                            title={`${repo.rootPath}\nRight-click to customize colors & theme`}
+                            style={
+                              isActive
+                                ? ({
+                                    borderColor: isLiveRepo ? "#34d399" : resolved.accentPrimary,
+                                  } as React.CSSProperties)
+                                : undefined
+                            }
+                          >
+                            <div className="project-row-top">
+                              <span
+                                className="project-color-dot"
+                                style={{ background: isLiveRepo ? "#34d399" : resolved.accentPrimary }}
+                              />
+                              <span className="project-row-name">{repo.repoName}</span>
+                              {relHint && (
+                                <span className="project-subfolder-hint" title={repo.rootPath}>
+                                  {relHint}
+                                </span>
+                              )}
+                              {isLiveRepo ? (
+                                <span className="badge badge-emerald" style={{ fontSize: 9, padding: "1px 5px" }}>
+                                  LIVE
+                                </span>
+                              ) : bestProjectActivityMs(repo) > 0 ? (
+                                <span className="mono" style={{ fontSize: 9.5, color: "var(--text-muted)" }}>
+                                  {formatElapsedCompact(bestProjectActivityMs(repo))}
+                                </span>
+                              ) : null}
+                              <div className="project-row-actions">
+                                <button
+                                  className="btn-icon"
+                                  title="Customize Project Theme & Colors"
+                                  onClick={(e) => {
+                                    setSpaceCtxMenu(null);
+                                    openPopoverFor(e, repo.rootPath, repo.repoName);
+                                  }}
+                                >
+                                  <Palette
+                                    size={11}
+                                    color={
+                                      resolved.hasProjectOverride
+                                        ? resolved.accentPrimary
+                                        : undefined
+                                    }
+                                  />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="project-row-meta">
+                              <span className="project-branch-pill">
+                                <GitBranch size={10} /> {displayedBranch}
+                              </span>
+                              {repo.dirtyCount > 0 && (
+                                <span
+                                  className="project-mini-pill warn"
+                                  title={`${repo.dirtyCount} uncommitted changes`}
+                                >
+                                  {repo.dirtyCount}M
+                                </span>
+                              )}
+                              {prs.length > 0 && (
+                                <span
+                                  className="project-mini-pill pr"
+                                  title={`${prs.length} open PR(s)`}
+                                >
+                                  PR {prs.length}
+                                </span>
+                              )}
+                              {wts.length > 0 && (
+                                <span
+                                  className="project-mini-pill wt"
+                                  title={`${wts.length} linked worktree(s)`}
+                                >
+                                  WT {wts.length}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               )}
             </div>
@@ -470,6 +688,73 @@ export const ProjectsSidebar: React.FC<{
           <div className="muted-empty">No repositories match filter.</div>
         )}
       </div>
+
+      {spaceCtxMenu && (
+        <div
+          className="project-ctx-menu"
+          style={{ left: spaceCtxMenu.x, top: spaceCtxMenu.y, width: 245 }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="project-ctx-header">
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <FolderTree size={13} color="var(--accent-coral)" />
+              <strong style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {spaceCtxMenu.folder.name}
+              </strong>
+            </div>
+            <button className="btn-icon" onClick={() => setSpaceCtxMenu(null)}>
+              <X size={12} />
+            </button>
+          </div>
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)", wordBreak: "break-all" }}>
+            {spaceCtxMenu.folder.path}
+          </div>
+          <div className="ctx-section-label">Scan Depth (Subfolder Levels)</div>
+          <div style={{ display: "flex", gap: 4 }}>
+            {[1, 2, 3, 4, 5].map((depth) => (
+              <button
+                key={depth}
+                className={`chip-btn ${spaceCtxMenu.folder.maxDepth === depth ? "active" : ""}`}
+                style={{ flex: 1 }}
+                onClick={() => {
+                  const id = spaceCtxMenu.folder.id;
+                  updateWorkspaceFolder(id, { maxDepth: depth });
+                  setSpaceCtxMenu((prev) =>
+                    prev ? { ...prev, folder: { ...prev.folder, maxDepth: depth } } : null
+                  );
+                  void handleRescan();
+                }}
+              >
+                {depth}
+              </button>
+            ))}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 6, marginTop: 4 }}>
+            <button
+              className="btn"
+              style={{ padding: "4px 8px", fontSize: 11 }}
+              onClick={() => {
+                setSpaceCtxMenu(null);
+                setSettingsOpen(true, "git");
+              }}
+            >
+              Manage Spaces...
+            </button>
+            <button
+              className="btn"
+              style={{ padding: "4px 8px", fontSize: 11, color: "#f43f5e" }}
+              disabled={settings.workspaceFolders.length <= 1}
+              onClick={() => {
+                removeWorkspaceFolder(spaceCtxMenu.folder.id);
+                setSpaceCtxMenu(null);
+              }}
+            >
+              <Trash2 size={11} /> Remove
+            </button>
+          </div>
+        </div>
+      )}
 
       {ctxMenu && renderContextPopover()}
     </aside>

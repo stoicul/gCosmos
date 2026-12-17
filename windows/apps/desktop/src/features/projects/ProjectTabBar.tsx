@@ -1,14 +1,14 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
   GitBranch,
   GitPullRequest,
   Layers,
   Palette,
   Plus,
   RefreshCw,
-  RotateCcw,
+  Search,
   Terminal,
-  Trash2,
   X,
 } from "lucide-react";
 import type { ProjectTabRef } from "../../bridge/types";
@@ -38,7 +38,6 @@ export const ProjectTabBar: React.FC<{
   onSelectTab,
   onRefreshPrs,
   onCreateWorktree,
-  onRemoveWorktree,
   onOpenTerminal,
 }) => {
   const activeProjectRoot = useAppStore((s) => s.activeProjectRoot);
@@ -49,10 +48,6 @@ export const ProjectTabBar: React.FC<{
   const prsByProject = useAppStore((s) => s.prsByProject);
   const prLoadingByProject = useAppStore((s) => s.prLoadingByProject);
   const activeTabByProject = useAppStore((s) => s.activeTabByProject);
-  const closedPrNumbersByProject = useAppStore((s) => s.closedPrNumbersByProject);
-
-  const closePrTab = useAppStore((s) => s.closePrTab);
-  const reopenAllPrTabs = useAppStore((s) => s.reopenAllPrTabs);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
 
   const [addingWt, setAddingWt] = useState(false);
@@ -60,27 +55,63 @@ export const ProjectTabBar: React.FC<{
   const [wtPath, setWtPath] = useState("");
   const [creatingWt, setCreatingWt] = useState(false);
 
+  const [prMenuOpen, setPrMenuOpen] = useState(false);
+  const [prSearch, setPrSearch] = useState("");
+  const barRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (activeProjectRoot) {
       setWtPath(`${activeProjectRoot}-wt`);
       setAddingWt(false);
+      setPrMenuOpen(false);
     }
   }, [activeProjectRoot]);
 
+  useEffect(() => {
+    if (!prMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setPrMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPrMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [prMenuOpen]);
+
+  const key = activeProjectRoot ? normalizeProjectKey(activeProjectRoot) : "";
+  const allWorktrees = key ? worktreesByProject[key] ?? [] : [];
+  const linkedWorktrees = useMemo(
+    () => allWorktrees.filter((w) => !w.isMain),
+    [allWorktrees]
+  );
+  const prs = key ? prsByProject[key] ?? [] : [];
+
+  const filteredPrs = useMemo(() => {
+    const q = prSearch.trim().toLowerCase();
+    if (!q) return prs;
+    return prs.filter(
+      (pr) =>
+        `#${pr.number}`.includes(q) ||
+        pr.title.toLowerCase().includes(q) ||
+        (pr.author ?? "").toLowerCase().includes(q) ||
+        pr.headRef.toLowerCase().includes(q)
+    );
+  }, [prs, prSearch]);
+
   if (!activeProjectRoot) return null;
 
-  const key = normalizeProjectKey(activeProjectRoot);
   const projectRepo = workspaceRepos.find(
     (r) => normalizeProjectKey(r.rootPath) === key
   );
   const projectName = projectRepo?.repoName ?? basename(activeProjectRoot);
-  const allWorktrees = worktreesByProject[key] ?? [];
-  const linkedWorktrees = allWorktrees.filter((w) => !w.isMain);
   const mainWorktree = allWorktrees.find((w) => w.isMain);
-  const prs = prsByProject[key] ?? [];
-  const closedNums = closedPrNumbersByProject[key] ?? [];
-  const visiblePrs = prs.filter((p) => !closedNums.includes(p.number));
-  const hiddenCount = prs.length - visiblePrs.length;
   const prLoading = Boolean(prLoadingByProject[key]);
 
   const currentTab: ProjectTabRef = activeTabByProject[key] ?? { kind: "main" };
@@ -94,6 +125,21 @@ export const ProjectTabBar: React.FC<{
     currentTab.kind === "main"
       ? summary?.headRef ?? projectRepo?.headRef ?? mainWorktree?.branch ?? "main"
       : mainWorktree?.branch ?? projectRepo?.headRef ?? "main";
+
+  const activeWt =
+    currentTab.kind === "worktree"
+      ? linkedWorktrees.find(
+          (w) => normalizeProjectKey(w.path) === normalizeProjectKey(currentTab.path)
+        ) ?? null
+      : null;
+
+  const activePr =
+    currentTab.kind === "pr"
+      ? prs.find((p) => p.number === currentTab.number) ?? null
+      : null;
+
+  const readyPrs = filteredPrs.filter((p) => !p.isDraft);
+  const draftPrs = filteredPrs.filter((p) => p.isDraft);
 
   const handleSpawnWorktree = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,10 +157,10 @@ export const ProjectTabBar: React.FC<{
   };
 
   return (
-    <div className="project-tabbar-wrap">
-      <div className="project-tabbar" role="tablist" aria-label="Project worktrees and pull requests">
-        <div className="project-tabs-scroll">
-          {/* Main Repo Tab */}
+    <div className="project-tabbar-wrap" ref={barRef}>
+      <div className="project-tabbar" role="tablist" aria-label="Project context and pull requests">
+        <div className="project-tabs-scroll" style={{ overflow: "visible" }}>
+          {/* 1. Main Repo Tab */}
           <button
             role="tab"
             aria-selected={currentTab.kind === "main"}
@@ -137,133 +183,177 @@ export const ProjectTabBar: React.FC<{
             </span>
           </button>
 
-          {/* Linked Worktree Tabs */}
-          {linkedWorktrees.map((wt) => {
-            const isSelected =
-              currentTab.kind === "worktree" &&
-              normalizeProjectKey(currentTab.path) === normalizeProjectKey(wt.path);
-            const wtLabel = wt.branch ?? basename(wt.path);
-            return (
-              <div
-                key={wt.path}
-                role="tab"
-                aria-selected={isSelected}
-                className={`project-tab project-tab-worktree ${isSelected ? "active" : ""}`}
-                style={
-                  isSelected
-                    ? ({ borderBottomColor: "var(--accent-violet)" } as React.CSSProperties)
-                    : undefined
-                }
-                onClick={() =>
-                  onSelectTab(activeProjectRoot, { kind: "worktree", path: wt.path })
-                }
-                title={`Worktree: ${wt.path}`}
+          {/* 2. Active Worktree or PR Context Chip */}
+          {activeWt && (
+            <div
+              className="project-tab project-tab-worktree active"
+              style={{ borderBottomColor: "var(--accent-violet)" }}
+              title={activeWt.path}
+            >
+              <Layers size={11} color="var(--accent-violet)" />
+              <span className="project-tab-label">
+                WT: {activeWt.branch ?? basename(activeWt.path)}
+              </span>
+              <button
+                className="btn-icon"
+                title="Open worktree in terminal"
+                onClick={() => onOpenTerminal(activeWt.path)}
               >
-                <Layers size={11} color="var(--accent-violet)" />
-                <span className="project-tab-label">WT: {wtLabel}</span>
-                <span className="project-tab-actions">
-                  <button
-                    className="btn-icon"
-                    title="Open worktree in terminal"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenTerminal(wt.path);
-                    }}
-                  >
-                    <Terminal size={10} />
-                  </button>
-                  <button
-                    className="btn-icon danger"
-                    title="Remove worktree"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (window.confirm(`Remove worktree "${wt.path}"?`)) {
-                        onRemoveWorktree(activeProjectRoot, wt.path);
-                      }
-                    }}
-                  >
-                    <Trash2 size={10} />
-                  </button>
-                </span>
-              </div>
-            );
-          })}
+                <Terminal size={10} />
+              </button>
+              <button
+                className="btn-icon"
+                title="Return to main repository"
+                onClick={() => onSelectTab(activeProjectRoot, { kind: "main" })}
+              >
+                <X size={10} />
+              </button>
+            </div>
+          )}
 
-          {/* Open Pull Request Tabs */}
-          {visiblePrs.map((pr) => {
-            const isSelected =
-              currentTab.kind === "pr" && currentTab.number === pr.number;
-            return (
-              <div
-                key={pr.number}
-                role="tab"
-                aria-selected={isSelected}
-                className={`project-tab project-tab-pr ${isSelected ? "active" : ""}`}
-                style={
-                  isSelected
-                    ? ({ borderBottomColor: "#34d399" } as React.CSSProperties)
-                    : undefined
-                }
-                onClick={() =>
-                  onSelectTab(activeProjectRoot, { kind: "pr", number: pr.number })
-                }
-                title={`PR #${pr.number}: ${pr.title} (${pr.headRef}${pr.author ? ` · @${pr.author}` : ""})`}
+          {activePr && (
+            <div
+              className="project-tab project-tab-pr active"
+              style={{ borderBottomColor: "#34d399" }}
+              title={`PR #${activePr.number}: ${activePr.title}`}
+            >
+              <span
+                className="pr-check-dot"
+                style={{ background: checkStatusColor(activePr.checksState) }}
+              />
+              <GitPullRequest size={11} color="#34d399" />
+              <span className="project-tab-label">
+                #{activePr.number} {activePr.title}
+              </span>
+              <button
+                className="btn-icon"
+                title="Return to main repository"
+                onClick={() => onSelectTab(activeProjectRoot, { kind: "main" })}
               >
-                <span
-                  className="pr-check-dot"
-                  style={{ background: checkStatusColor(pr.checksState) }}
-                  title={`Checks: ${pr.checksState}`}
-                />
-                <GitPullRequest size={11} color="#34d399" />
-                <span className="project-tab-label">
-                  #{pr.number} {pr.title}
-                </span>
-                {pr.isDraft && <span className="project-tab-chip">Draft</span>}
-                <button
-                  className="btn-icon"
-                  title="Close PR tab"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    closePrTab(activeProjectRoot, pr.number);
-                  }}
-                >
-                  <X size={10} />
-                </button>
+                <X size={10} />
+              </button>
+            </div>
+          )}
+
+          {/* 3. Grouped PRs Dropdown */}
+          <div className="tabbar-menu-anchor">
+            <button
+              className={`project-tab ${prMenuOpen || activePr ? "active" : ""}`}
+              onClick={() => setPrMenuOpen((v) => !v)}
+            >
+              <GitPullRequest size={11} color="#34d399" />
+              <span>PRs</span>
+              <span className="badge badge-emerald">{prLoading ? "…" : prs.length}</span>
+              <ChevronDown size={11} />
+            </button>
+
+            {prMenuOpen && (
+              <div className="tabbar-popover" style={{ width: 380 }}>
+                <div className="tabbar-popover-header">
+                  <strong>Pull Requests ({prs.length})</strong>
+                  <button
+                    className="btn"
+                    style={{ padding: "2px 7px", fontSize: 11 }}
+                    disabled={prLoading}
+                    onClick={() => onRefreshPrs(activeProjectRoot)}
+                  >
+                    <RefreshCw size={11} className={prLoading ? "spin" : undefined} /> Refresh
+                  </button>
+                </div>
+                <div className="projects-search-wrap" style={{ margin: "0 0 6px" }}>
+                  <Search size={11} color="var(--text-muted)" />
+                  <input
+                    className="projects-search-input"
+                    placeholder="Filter by #number, title, author..."
+                    value={prSearch}
+                    onChange={(e) => setPrSearch(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+                <div className="tabbar-popover-list">
+                  {filteredPrs.length === 0 ? (
+                    <div className="muted-empty">No open pull requests found.</div>
+                  ) : (
+                    <>
+                      {readyPrs.length > 0 && (
+                        <div className="tabbar-popover-group">
+                          <div className="tabbar-popover-group-title">
+                            READY FOR REVIEW ({readyPrs.length})
+                          </div>
+                          {readyPrs.map((pr) => (
+                            <div
+                              key={pr.number}
+                              className={`tabbar-popover-item ${activePr?.number === pr.number ? "active" : ""}`}
+                              onClick={() => {
+                                setPrMenuOpen(false);
+                                onSelectTab(activeProjectRoot, { kind: "pr", number: pr.number });
+                              }}
+                            >
+                              <span
+                                className="pr-check-dot"
+                                style={{ background: checkStatusColor(pr.checksState) }}
+                              />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div className="file-label">
+                                  <strong style={{ color: "#34d399" }}>#{pr.number}</strong> {pr.title}
+                                </div>
+                                <div className="file-label mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                                  {pr.headRef}
+                                  {pr.author ? ` · @${pr.author}` : ""}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {draftPrs.length > 0 && (
+                        <div className="tabbar-popover-group">
+                          <div className="tabbar-popover-group-title">
+                            DRAFTS ({draftPrs.length})
+                          </div>
+                          {draftPrs.map((pr) => (
+                            <div
+                              key={pr.number}
+                              className={`tabbar-popover-item ${activePr?.number === pr.number ? "active" : ""}`}
+                              onClick={() => {
+                                setPrMenuOpen(false);
+                                onSelectTab(activeProjectRoot, { kind: "pr", number: pr.number });
+                              }}
+                            >
+                              <span
+                                className="pr-check-dot"
+                                style={{ background: checkStatusColor(pr.checksState) }}
+                              />
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div className="file-label">
+                                  <strong style={{ color: "#34d399" }}>#{pr.number}</strong> {pr.title}
+                                </div>
+                                <div className="file-label mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                                  {pr.headRef}
+                                  {pr.author ? ` · @${pr.author}` : ""}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
-            );
-          })}
+            )}
+          </div>
+
         </div>
 
         <div className="project-tabbar-controls">
           <button
             className={`btn ${addingWt ? "btn-active" : ""}`}
             style={{ padding: "3px 8px", fontSize: 11 }}
-            title="New Linked Worktree Tab"
+            title="New Linked Worktree"
             onClick={() => setAddingWt((v) => !v)}
           >
             <Plus size={11} /> Worktree
-          </button>
-
-          {hiddenCount > 0 && (
-            <button
-              className="btn"
-              style={{ padding: "3px 7px", fontSize: 11 }}
-              title="Reopen closed PR tabs"
-              onClick={() => reopenAllPrTabs(activeProjectRoot)}
-            >
-              <RotateCcw size={11} /> +{hiddenCount} PRs
-            </button>
-          )}
-
-          <button
-            className="btn"
-            style={{ padding: "3px 8px", fontSize: 11 }}
-            disabled={prLoading}
-            title="Refresh Open PRs via gh CLI"
-            onClick={() => onRefreshPrs(activeProjectRoot)}
-          >
-            <RefreshCw size={11} className={prLoading ? "spin" : undefined} />
-            <span>PRs ({prs.length})</span>
           </button>
 
           <button
@@ -282,7 +372,7 @@ export const ProjectTabBar: React.FC<{
       {addingWt && (
         <form className="worktree-popover-bar" onSubmit={(e) => void handleSpawnWorktree(e)}>
           <Layers size={13} color="var(--accent-violet)" />
-          <span style={{ fontSize: 11, fontWeight: 600 }}>New Worktree Tab:</span>
+          <span style={{ fontSize: 11, fontWeight: 600 }}>New Worktree:</span>
           <input
             className="repo-input"
             style={{ width: 200, padding: "4px 8px", fontSize: 11 }}
@@ -311,7 +401,7 @@ export const ProjectTabBar: React.FC<{
             type="submit"
             disabled={creatingWt || !wtBranch.trim() || !wtPath.trim()}
           >
-            {creatingWt ? "Creating..." : "Create & Open Tab"}
+            {creatingWt ? "Creating..." : "Create & Open"}
           </button>
           <button
             className="btn"

@@ -1,12 +1,17 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowDownCircle,
   FolderGit2,
+  FolderPlus,
+  FolderTree,
   GitBranch,
   Palette,
+  RefreshCw,
   RotateCcw,
   Save,
   Settings,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import type {
@@ -15,7 +20,12 @@ import type {
   BackdropEffect,
   GitConfigSettings,
 } from "../../bridge/types";
-import { readGitConfig, writeGitConfig } from "../../bridge/gcosmosBridge";
+import {
+  pickFolderDialog,
+  readGitConfig,
+  saveAppSettings,
+  writeGitConfig,
+} from "../../bridge/gcosmosBridge";
 import { useAppStore, type SettingsTab } from "../../stores/appStore";
 import {
   ACCENT_SWATCHES,
@@ -49,10 +59,17 @@ export const SettingsModal: React.FC<{
 
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setProjectAppearance = useAppStore((s) => s.setProjectAppearance);
+  const addWorkspaceFolder = useAppStore((s) => s.addWorkspaceFolder);
+  const removeWorkspaceFolder = useAppStore((s) => s.removeWorkspaceFolder);
+  const updateWorkspaceFolder = useAppStore((s) => s.updateWorkspaceFolder);
   const applyAmbientMode = useAppStore((s) => s.applyAmbientMode);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const appendCommandEvent = useAppStore((s) => s.appendCommandEvent);
   const showToast = useAppStore((s) => s.showToast);
+  const appVersion = useAppStore((s) => s.appVersion);
+  const updateStatus = useAppStore((s) => s.updateStatus);
+  const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const installAvailableUpdate = useAppStore((s) => s.installAvailableUpdate);
 
   const [tab, setTab] = useState<SettingsTab>(settingsInitialTab);
   const [selectedProject, setSelectedProject] = useState<string>(
@@ -65,7 +82,7 @@ export const SettingsModal: React.FC<{
   const [gitLoading, setGitLoading] = useState(false);
   const [gitSaving, setGitSaving] = useState(false);
   const [gitError, setGitError] = useState<string | null>(null);
-  const [wsPathDraft, setWsPathDraft] = useState(settings.workspacePath);
+  const [wsPathDraft, setWsPathDraft] = useState("");
 
   useEffect(() => {
     setTab(settingsInitialTab);
@@ -316,7 +333,7 @@ export const SettingsModal: React.FC<{
                     </span>
                     <input
                       type="range"
-                      min={40}
+                      min={20}
                       max={100}
                       step={1}
                       value={Math.round(settings.surfaceOpacity * 100)}
@@ -522,7 +539,7 @@ export const SettingsModal: React.FC<{
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <input
                           type="range"
-                          min={40}
+                          min={20}
                           max={100}
                           step={1}
                           style={{ flex: 1 }}
@@ -739,32 +756,129 @@ export const SettingsModal: React.FC<{
               </form>
 
               <div className="settings-section">
-                <div style={{ fontWeight: 700, fontSize: 12 }}>
-                  gCosmos Workspace &amp; Git Workflow Preferences
-                </div>
-
-                <label className="field-label">
-                  <span>Workspace Projects Root Folder</span>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 12 }}>
+                      Spaces (Workspace Folders &amp; Recursive Discovery)
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      Add multiple root folders and scan nested subfolders up to their configured depth.
+                    </div>
+                  </div>
                   <div style={{ display: "flex", gap: 6 }}>
-                    <input
-                      className="repo-input"
-                      value={wsPathDraft}
-                      onChange={(e) => setWsPathDraft(e.target.value)}
-                    />
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      onClick={() => {
-                        const clean = wsPathDraft.trim();
-                        if (!clean) return;
-                        updateSettings({ workspacePath: clean });
-                        onRescanWorkspace(clean);
-                      }}
+                      className="btn"
+                      onClick={() => onRescanWorkspace()}
                     >
-                      Apply &amp; Rescan
+                      <RefreshCw size={12} /> Rescan All Spaces
                     </button>
                   </div>
-                </label>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {settings.workspaceFolders.map((folder) => (
+                    <div
+                      key={folder.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "6px 8px",
+                        borderRadius: 7,
+                        border: "1px solid var(--border-subtle)",
+                        background: "rgba(var(--bg-obsidian-rgb), 0.5)",
+                      }}
+                    >
+                      <FolderTree size={14} color="var(--accent-coral)" />
+                      <input
+                        className="repo-input"
+                        style={{ width: 140, flex: "0 0 140px" }}
+                        value={folder.name}
+                        onChange={(e) =>
+                          updateWorkspaceFolder(folder.id, { name: e.target.value })
+                        }
+                      />
+                      <span
+                        className="mono"
+                        style={{
+                          flex: 1,
+                          fontSize: 11,
+                          color: "var(--text-muted)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                        title={folder.path}
+                      >
+                        {folder.path}
+                      </span>
+                      <select
+                        className="repo-input"
+                        style={{ width: 98, flex: "0 0 98px" }}
+                        value={folder.maxDepth}
+                        onChange={(e) => {
+                          updateWorkspaceFolder(folder.id, {
+                            maxDepth: Number(e.target.value) || 3,
+                          });
+                          onRescanWorkspace();
+                        }}
+                      >
+                        {[1, 2, 3, 4, 5].map((d) => (
+                          <option key={d} value={d}>
+                            Depth {d}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        disabled={settings.workspaceFolders.length <= 1}
+                        title="Remove Space"
+                        onClick={() => removeWorkspaceFolder(folder.id)}
+                      >
+                        <Trash2 size={13} color="#F43F5E" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    className="repo-input"
+                    placeholder="Add folder path (e.g. D:\clients or E:\oss)..."
+                    value={wsPathDraft}
+                    onChange={(e) => setWsPathDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const clean = wsPathDraft.trim();
+                      if (!clean) return;
+                      addWorkspaceFolder(clean);
+                      setWsPathDraft("");
+                      onRescanWorkspace();
+                    }}
+                  >
+                    Add Path
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={async () => {
+                      const chosen = await pickFolderDialog(
+                        settings.workspaceFolders[0]?.path
+                      );
+                      if (chosen) {
+                        addWorkspaceFolder(chosen);
+                        onRescanWorkspace();
+                      }
+                    }}
+                  >
+                    <FolderPlus size={13} /> Browse Folder...
+                  </button>
+                </div>
 
                 <div className="settings-three-col">
                   <label className="field-label">
@@ -859,12 +973,68 @@ export const SettingsModal: React.FC<{
                   </div>
                 </div>
               </div>
+
+              <div className="settings-section">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 12 }}>
+                      Software Updates (GitHub Releases)
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      Installed: <strong className="mono">v{appVersion}</strong> ·{" "}
+                      {updateStatus.state === "idle" && "Checks stoicul/gCosmos releases automatically."}
+                      {updateStatus.state === "checking" && "Checking GitHub Releases..."}
+                      {updateStatus.state === "upToDate" &&
+                        `Up to date (checked ${new Date(updateStatus.checkedAt).toLocaleTimeString()})`}
+                      {updateStatus.state === "available" &&
+                        `Update v${updateStatus.release.version} ready (${updateStatus.release.assetName}).`}
+                      {updateStatus.state === "downloading" &&
+                        `Downloading v${updateStatus.release.version}...`}
+                      {updateStatus.state === "installing" &&
+                        `Installing v${updateStatus.release.version} and restarting...`}
+                      {updateStatus.state === "failed" &&
+                        `Update error: ${updateStatus.message}`}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {(updateStatus.state === "available" ||
+                      (updateStatus.state === "failed" && updateStatus.release)) && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => void installAvailableUpdate()}
+                      >
+                        <ArrowDownCircle size={13} /> Install &amp; Restart
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={
+                        updateStatus.state === "checking" ||
+                        updateStatus.state === "downloading" ||
+                        updateStatus.state === "installing"
+                      }
+                      onClick={() => void checkForUpdates(true)}
+                    >
+                      <RefreshCw size={12} />{" "}
+                      {updateStatus.state === "checking" ? "Checking..." : "Check for Updates"}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </>
           )}
         </div>
 
         <div className="topbar" style={{ borderTop: "1px solid var(--border-subtle)", borderBottom: "none", justifyContent: "flex-end" }}>
-          <button className="btn btn-primary" onClick={() => setSettingsOpen(false)}>
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              void saveAppSettings(useAppStore.getState().settings).catch(() => {});
+              setSettingsOpen(false);
+            }}
+          >
             Done
           </button>
         </div>

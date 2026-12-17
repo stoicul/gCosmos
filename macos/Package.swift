@@ -7,12 +7,23 @@ let package = Package(
         .macOS(.v13)
     ],
     products: [
-        .executable(name: "gCosmos", targets: ["gCosmos"])
+        .library(name: "gCosmosCore", targets: ["gCosmosCore"]),
+        .executable(name: "gCosmos", targets: ["gCosmos"]),
     ],
     targets: [
+        .target(
+            name: "gCosmosCore",
+            path: "Sources/gCosmosCore"
+        ),
         .executableTarget(
             name: "gCosmos",
+            dependencies: ["gCosmosCore"],
             path: "Sources/gCosmos"
-        )
+        ),
+        .testTarget(
+            name: "gCosmosTests",
+            dependencies: ["gCosmosCore"],
+            path: "Tests/gCosmosTests"
+        ),
     ]
 )

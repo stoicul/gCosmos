@@ -49,12 +49,24 @@ fn collect_refs(
             Err(_) => continue,
         };
         let full_name = reference.name().as_bstr().to_str_lossy().to_string();
-        let target_oid = match reference.peel_to_id() {
-            Ok(id) => id.to_string(),
-            Err(_) => match reference.try_id() {
-                Some(id) => id.to_string(),
-                None => continue,
-            },
+        let target_id_obj = match reference.peel_to_id() {
+            Ok(id) => Some(id),
+            Err(_) => reference.try_id(),
+        };
+        let Some(id_obj) = target_id_obj else {
+            continue;
+        };
+        let target_oid = id_obj.to_string();
+        let last_commit_epoch = if full_name.starts_with("refs/heads/") {
+            id_obj
+                .object()
+                .ok()
+                .and_then(|o| o.try_into_commit().ok())
+                .and_then(|c| c.time().ok())
+                .map(|t| t.seconds)
+                .unwrap_or(0)
+        } else {
+            0
         };
 
         if let Some(short) = full_name.strip_prefix("refs/heads/") {
@@ -65,6 +77,7 @@ fn collect_refs(
                 target_oid: target_oid.clone(),
                 is_head,
                 is_remote: false,
+                last_commit_epoch,
             });
             oid_labels.entry(target_oid).or_default().push(short.to_string());
         } else if let Some(short) = full_name.strip_prefix("refs/remotes/") {
@@ -77,6 +90,7 @@ fn collect_refs(
                 target_oid: target_oid.clone(),
                 is_head: false,
                 is_remote: true,
+                last_commit_epoch,
             });
             oid_labels.entry(target_oid).or_default().push(short.to_string());
         } else if let Some(short) = full_name.strip_prefix("refs/tags/") {
@@ -206,7 +220,7 @@ fn read_repo_summary_inner(path: &Path, include_status: bool) -> Result<RepoSumm
         .collect();
     remotes.sort();
 
-    let (dirty_count, untracked_count) = if include_status {
+    let (mut dirty_count, mut untracked_count) = if include_status {
         let wt_files = read_working_tree_status_repo(&repo)?;
         let untracked = wt_files
             .iter()
@@ -217,6 +231,107 @@ fn read_repo_summary_inner(path: &Path, include_status: bool) -> Result<RepoSumm
         (0, 0)
     };
     let has_index_lock = repo.git_dir().join("index.lock").exists();
+
+    let mut last_activity_epoch: i64 = 0;
+    // Skip bare `index` and `HEAD` to avoid stat noise from IDE/fsmonitor scans or clean checkouts.
+    for rel in [
+        "logs/HEAD",
+        "MERGE_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "CHERRY_PICK_HEAD",
+    ] {
+        if let Ok(meta) = std::fs::metadata(repo.git_dir().join(rel)) {
+            if let Ok(mod_t) = meta.modified() {
+                if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+                    let ep = dur.as_secs() as i64;
+                    if ep > last_activity_epoch {
+                        last_activity_epoch = ep;
+                    }
+                }
+            }
+        }
+    }
+    for b in &local_branches {
+        if b.last_commit_epoch > last_activity_epoch {
+            last_activity_epoch = b.last_commit_epoch;
+        }
+    }
+
+    // Inspect linked worktree gitdirs under `.git/worktrees/*` so activity/edits in linked worktrees
+    // also surface the repository in Live Mode during workspace scan.
+    let wt_meta_root = repo.git_dir().join("worktrees");
+    if let Ok(entries) = std::fs::read_dir(&wt_meta_root) {
+        let recent_cutoff = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64 - 48 * 3600)
+            .unwrap_or(0);
+        for entry in entries.flatten().take(12) {
+            let wt_meta = entry.path();
+            for rel in [
+                "logs/HEAD",
+                "COMMIT_EDITMSG",
+                "MERGE_HEAD",
+                "rebase-merge",
+                "rebase-apply",
+                "CHERRY_PICK_HEAD",
+            ] {
+                if let Ok(meta) = std::fs::metadata(wt_meta.join(rel)) {
+                    if let Ok(mod_t) = meta.modified() {
+                        if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+                            let ep = dur.as_secs() as i64;
+                            if ep > last_activity_epoch {
+                                last_activity_epoch = ep;
+                            }
+                        }
+                    }
+                }
+            }
+            let idx_mod = std::fs::metadata(wt_meta.join("index"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let logs_mod = std::fs::metadata(wt_meta.join("logs/HEAD"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if idx_mod.max(logs_mod) >= recent_cutoff {
+                if let Ok(gitdir_text) = std::fs::read_to_string(wt_meta.join("gitdir")) {
+                    let dot_git = Path::new(gitdir_text.trim());
+                    if let Some(wt_root) = dot_git.parent() {
+                        if wt_root.exists() {
+                            if let Ok(wt_repo) = discover_repo(wt_root) {
+                                if let Ok(wt_files) = read_working_tree_status_repo(&wt_repo) {
+                                    let wt_untracked = wt_files
+                                        .iter()
+                                        .filter(|f| f.status == FileStatusKind::Untracked)
+                                        .count();
+                                    dirty_count += wt_files.len();
+                                    untracked_count += wt_untracked;
+                                    for f in wt_files.iter().take(25) {
+                                        if let Ok(meta) = std::fs::metadata(wt_root.join(&f.path)) {
+                                            if let Ok(mod_t) = meta.modified() {
+                                                if let Ok(dur) = mod_t.duration_since(std::time::UNIX_EPOCH) {
+                                                    let ep = dur.as_secs() as i64;
+                                                    if ep > last_activity_epoch {
+                                                        last_activity_epoch = ep;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Ok(RepoSummary {
         root_path,
@@ -232,10 +347,19 @@ fn read_repo_summary_inner(path: &Path, include_status: bool) -> Result<RepoSumm
         dirty_count,
         untracked_count,
         has_index_lock,
+        last_activity_epoch,
     })
 }
 
 pub fn read_commits(path: &Path, limit: usize) -> Result<Vec<CommitNode>, GitReadError> {
+    read_commits_scoped(path, limit, "all")
+}
+
+pub fn read_commits_scoped(
+    path: &Path,
+    limit: usize,
+    scope: &str,
+) -> Result<Vec<CommitNode>, GitReadError> {
     let repo = discover_repo(path)?;
     if limit == 0 {
         return Ok(Vec::new());
@@ -250,7 +374,7 @@ pub fn read_commits(path: &Path, limit: usize) -> Result<Vec<CommitNode>, GitRea
     let (local_branches, remote_branches, _, mut oid_labels) =
         collect_refs(&repo, head_full_name.as_deref())?;
 
-    // Collect tips: HEAD first, then local branches, then remote branches so multi-branch topologies appear.
+    // Collect tips according to scope ("current" | "local" | "all").
     let mut tips = Vec::new();
     if let Some(hid) = head_id_opt {
         tips.push(hid);
@@ -259,10 +383,17 @@ pub fn read_commits(path: &Path, limit: usize) -> Result<Vec<CommitNode>, GitRea
             .or_default()
             .insert(0, "HEAD".to_string());
     }
-    for branch in local_branches.iter().chain(remote_branches.iter()) {
-        if let Ok(oid) = gix::ObjectId::from_hex(branch.target_oid.as_bytes()) {
-            if !tips.contains(&oid) {
-                tips.push(oid);
+    if scope != "current" {
+        let iter: Box<dyn Iterator<Item = &BranchInfo>> = if scope == "local" {
+            Box::new(local_branches.iter())
+        } else {
+            Box::new(local_branches.iter().chain(remote_branches.iter()))
+        };
+        for branch in iter {
+            if let Ok(oid) = gix::ObjectId::from_hex(branch.target_oid.as_bytes()) {
+                if !tips.contains(&oid) {
+                    tips.push(oid);
+                }
             }
         }
     }
@@ -367,7 +498,7 @@ mod tests {
         assert_eq!(summary.dirty_count, 2);
         assert_eq!(summary.untracked_count, 1);
 
-        let commits = read_commits(&dir, 10).unwrap();
+        let commits = read_commits_scoped(&dir, 10, "current").unwrap();
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].summary, "initial commit");
         assert!(commits[0].refs.iter().any(|r| r == "HEAD"));

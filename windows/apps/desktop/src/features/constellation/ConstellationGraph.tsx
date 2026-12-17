@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ChevronRight, Layers } from "lucide-react";
+import { ChevronRight, Cloud, GitBranch, Layers, Star, Tag } from "lucide-react";
 import type {
   GraphLayout,
   GraphRow,
@@ -30,6 +30,29 @@ function rowRefOrSha(row: GraphRow): string {
   );
 }
 
+function classifyRef(refName: string): "head" | "tag" | "remote" | "local" {
+  if (refName === "HEAD") return "head";
+  if (refName.startsWith("tag:")) return "tag";
+  if (refName.startsWith("origin/") || refName.startsWith("upstream/")) {
+    return "remote";
+  }
+  return "local";
+}
+
+function formatRefLabel(refName: string): string {
+  return refName.startsWith("tag: ") ? refName.slice(5) : refName;
+}
+
+function relativeAge(epochSec: number): string {
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - epochSec);
+  if (diff < 60) return `${diff}s`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 2592000) return `${Math.floor(diff / 86400)}d`;
+  if (diff < 31536000) return `${Math.floor(diff / 2592000)}mo`;
+  return `${Math.floor(diff / 31536000)}y`;
+}
+
 export function ConstellationGraph({
   layout,
   filteredRows,
@@ -39,6 +62,7 @@ export function ConstellationGraph({
   isFiltered,
   selectedOid,
   ghostTargetOid,
+  worktreeOids,
   onSelect,
   onToggleCapsule,
   onDragSourceStart,
@@ -54,6 +78,7 @@ export function ConstellationGraph({
   isFiltered: boolean;
   selectedOid: string | null;
   ghostTargetOid: string | null;
+  worktreeOids?: Record<string, string>;
   onSelect: (oid: string) => void;
   onToggleCapsule: (capsuleId: string) => void;
   onDragSourceStart: (sourceRef: string, sourceOid: string) => void;
@@ -111,28 +136,65 @@ export function ConstellationGraph({
   const rowY = (visIdx: number) => visIdx * rowHeight + rowHeight / 2;
 
   return (
-    <div style={{ position: "relative", minHeight: totalHeight }}>
-      <svg
-        width={railWidth}
-        height={totalHeight}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          pointerEvents: "none",
-        }}
-      >
-        {!isFiltered &&
-          items.map((item, visIdx) => {
-            if (item.kind === "capsule") {
-              const firstRow = layout.rows[item.capsule.startRow];
-              if (!firstRow) return null;
-              const lastRow = layout.rows[item.capsule.endRow] ?? firstRow;
-              const x1 = laneX(firstRow.lane);
-              const y1 = rowY(visIdx);
-              return lastRow.edges.map((edge, edgeIdx) => {
+    <div style={{ display: "flex", flexDirection: "column", minWidth: "100%" }}>
+      {/* GitLens-style Column Header */}
+      <div className="constellation-header-row">
+        <span>GRAPH &amp; MESSAGE</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ width: 96, textAlign: "right" }}>AUTHOR</span>
+          <span style={{ width: 38, textAlign: "right" }}>AGE</span>
+          <span style={{ width: 56, textAlign: "right" }}>SHA</span>
+        </div>
+      </div>
+
+      <div style={{ position: "relative", minHeight: totalHeight }}>
+        <svg
+          width={railWidth}
+          height={totalHeight}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            pointerEvents: "none",
+          }}
+        >
+          {!isFiltered &&
+            items.map((item, visIdx) => {
+              if (item.kind === "capsule") {
+                const firstRow = layout.rows[item.capsule.startRow];
+                if (!firstRow) return null;
+                const lastRow = layout.rows[item.capsule.endRow] ?? firstRow;
+                const x1 = laneX(firstRow.lane);
+                const y1 = rowY(visIdx);
+                return lastRow.edges.map((edge, edgeIdx) => {
+                  const toVis = origToVisIdx.get(edge.toRow);
+                  if (toVis === undefined) return null;
+                  const x2 = laneX(edge.toLane);
+                  const y2 = rowY(toVis);
+                  const color = LANE_PALETTE[edge.colorIndex % LANE_PALETTE.length];
+                  const midY = (y1 + y2) / 2;
+                  const d =
+                    x1 === x2
+                      ? `M ${x1} ${y1} L ${x2} ${y2}`
+                      : `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+                  return (
+                    <path
+                      key={`cap-${item.capsule.id}-${edgeIdx}`}
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={2}
+                      strokeOpacity={0.7}
+                    />
+                  );
+                });
+              }
+
+              return item.row.edges.map((edge, edgeIdx) => {
                 const toVis = origToVisIdx.get(edge.toRow);
                 if (toVis === undefined) return null;
+                const x1 = laneX(edge.fromLane);
+                const y1 = rowY(visIdx);
                 const x2 = laneX(edge.toLane);
                 const y2 = rowY(toVis);
                 const color = LANE_PALETTE[edge.colorIndex % LANE_PALETTE.length];
@@ -141,200 +203,243 @@ export function ConstellationGraph({
                   x1 === x2
                     ? `M ${x1} ${y1} L ${x2} ${y2}`
                     : `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+
                 return (
                   <path
-                    key={`cap-${item.capsule.id}-${edgeIdx}`}
+                    key={`${item.row.commit.oid}-${edgeIdx}`}
                     d={d}
                     fill="none"
                     stroke={color}
-                    strokeWidth={2}
-                    strokeOpacity={0.7}
+                    strokeWidth={edge.isMerge ? 2.2 : 2}
+                    strokeOpacity={edge.isMerge ? 0.9 : 0.72}
+                    strokeDasharray={edge.isMerge ? "4 2" : undefined}
                   />
                 );
               });
-            }
+            })}
 
-            return item.row.edges.map((edge, edgeIdx) => {
-              const toVis = origToVisIdx.get(edge.toRow);
-              if (toVis === undefined) return null;
-              const x1 = laneX(edge.fromLane);
-              const y1 = rowY(visIdx);
-              const x2 = laneX(edge.toLane);
-              const y2 = rowY(toVis);
-              const color = LANE_PALETTE[edge.colorIndex % LANE_PALETTE.length];
-              const midY = (y1 + y2) / 2;
-              const d =
-                x1 === x2
-                  ? `M ${x1} ${y1} L ${x2} ${y2}`
-                  : `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-
+          {items.map((item, visIdx) => {
+            if (item.kind === "capsule") {
+              const firstRow = layout.rows[item.capsule.startRow];
+              const lane = firstRow?.lane ?? 0;
+              const color =
+                LANE_PALETTE[(firstRow?.colorIndex ?? 0) % LANE_PALETTE.length];
+              const cx = laneX(lane);
+              const cy = rowY(visIdx);
               return (
-                <path
-                  key={`${item.row.commit.oid}-${edgeIdx}`}
-                  d={d}
-                  fill="none"
+                <rect
+                  key={`cap-node-${item.capsule.id}`}
+                  x={cx - 6}
+                  y={cy - 6}
+                  width={12}
+                  height={12}
+                  rx={4}
+                  fill="#161F33"
                   stroke={color}
-                  strokeWidth={edge.isMerge ? 2.2 : 2}
-                  strokeOpacity={edge.isMerge ? 0.9 : 0.72}
-                  strokeDasharray={edge.isMerge ? "4 2" : undefined}
+                  strokeWidth={2}
                 />
               );
-            });
-          })}
+            }
 
-        {items.map((item, visIdx) => {
-          if (item.kind === "capsule") {
-            const firstRow = layout.rows[item.capsule.startRow];
-            const lane = firstRow?.lane ?? 0;
-            const color =
-              LANE_PALETTE[(firstRow?.colorIndex ?? 0) % LANE_PALETTE.length];
-            const cx = laneX(lane);
+            const row = item.row;
+            const cx = isFiltered ? 14 : laneX(row.lane);
             const cy = rowY(visIdx);
+            const color = LANE_PALETTE[row.colorIndex % LANE_PALETTE.length];
+            const isSelected = row.commit.oid === selectedOid;
+            const isGhostTarget = row.commit.oid === ghostTargetOid;
+            const isHead = row.commit.refs.includes("HEAD");
             return (
-              <rect
-                key={`cap-node-${item.capsule.id}`}
-                x={cx - 6}
-                y={cy - 6}
-                width={12}
-                height={12}
-                rx={4}
-                fill="#161F33"
-                stroke={color}
-                strokeWidth={2}
-              />
+              <g key={`node-${row.commit.oid}`}>
+                {isHead && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={10}
+                    fill="var(--accent-coral)"
+                    fillOpacity={0.22}
+                  />
+                )}
+                {(isSelected || isGhostTarget) && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={8.5}
+                    fill="none"
+                    stroke={isGhostTarget ? "#A855F7" : "#FB923C"}
+                    strokeWidth={2}
+                    strokeOpacity={0.85}
+                  />
+                )}
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={4.5}
+                  fill={row.commit.parents.length > 1 ? "#090D16" : color}
+                  stroke={color}
+                  strokeWidth={2.2}
+                />
+              </g>
+            );
+          })}
+        </svg>
+
+        {items.map((item) => {
+          if (item.kind === "capsule") {
+            const c = item.capsule;
+            return (
+              <div
+                key={c.id}
+                className="graph-row graph-capsule-row"
+                style={{ height: rowHeight, paddingLeft: railWidth + 4 }}
+                onClick={() => onToggleCapsule(c.id)}
+                title="Click to expand collapsed commits"
+              >
+                <span className="badge badge-violet" style={{ marginRight: 8 }}>
+                  <Layers size={11} />
+                  {c.count} linear commits
+                </span>
+                <span className="commit-summary" style={{ color: "var(--text-secondary)" }}>
+                  {c.summaryHint} · ({c.authors.join(", ")})
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--accent-coral)" }}>
+                  Expand <ChevronRight size={13} />
+                </span>
+              </div>
             );
           }
 
           const row = item.row;
-          const cx = isFiltered ? 14 : laneX(row.lane);
-          const cy = rowY(visIdx);
-          const color = LANE_PALETTE[row.colorIndex % LANE_PALETTE.length];
           const isSelected = row.commit.oid === selectedOid;
           const isGhostTarget = row.commit.oid === ghostTargetOid;
-          return (
-            <g key={`node-${row.commit.oid}`}>
-              {(isSelected || isGhostTarget) && (
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={8.5}
-                  fill="none"
-                  stroke={isGhostTarget ? "#A855F7" : "#FB923C"}
-                  strokeWidth={2}
-                  strokeOpacity={0.85}
-                />
-              )}
-              <circle
-                cx={cx}
-                cy={cy}
-                r={4.5}
-                fill={row.commit.parents.length > 1 ? "#090D16" : color}
-                stroke={color}
-                strokeWidth={2.2}
-              />
-            </g>
-          );
-        })}
-      </svg>
+          const isHead = row.commit.refs.includes("HEAD");
+          const wtLabel = worktreeOids?.[row.commit.oid];
+          const refLabel = rowRefOrSha(row);
 
-      {items.map((item) => {
-        if (item.kind === "capsule") {
-          const c = item.capsule;
           return (
             <div
-              key={c.id}
-              className="graph-row graph-capsule-row"
-              style={{ height: rowHeight, paddingLeft: railWidth + 4 }}
-              onClick={() => onToggleCapsule(c.id)}
-              title="Click to expand collapsed commits"
+              key={row.commit.oid}
+              className={`graph-row ${isSelected ? "selected" : ""} ${
+                isGhostTarget ? "ghost-target" : ""
+              }`}
+              style={{
+                height: rowHeight,
+                paddingLeft: railWidth + 4,
+                background: !isSelected && isHead ? "color-mix(in srgb, var(--accent-coral) 6%, transparent)" : undefined,
+              }}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData("text/plain", refLabel);
+                onDragSourceStart(refLabel, row.commit.oid);
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                onGhostHover(row.commit.oid, refLabel);
+              }}
+              onDragEnd={onGhostEnd}
+              onDrop={(e) => {
+                e.preventDefault();
+                onGhostDrop(row.commit.oid, refLabel);
+              }}
+              onClick={() => onSelect(row.commit.oid)}
             >
-              <span className="badge badge-violet" style={{ marginRight: 8 }}>
-                <Layers size={11} />
-                {c.count} linear commits
-              </span>
-              <span className="commit-summary" style={{ color: "var(--text-secondary)" }}>
-                {c.summaryHint} · ({c.authors.join(", ")})
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--accent-coral)" }}>
-                Expand <ChevronRight size={13} />
-              </span>
-            </div>
-          );
-        }
-
-        const row = item.row;
-        const isSelected = row.commit.oid === selectedOid;
-        const isGhostTarget = row.commit.oid === ghostTargetOid;
-        const refLabel = rowRefOrSha(row);
-
-        return (
-          <div
-            key={row.commit.oid}
-            className={`graph-row ${isSelected ? "selected" : ""} ${
-              isGhostTarget ? "ghost-target" : ""
-            }`}
-            style={{ height: rowHeight, paddingLeft: railWidth + 4 }}
-            draggable
-            onDragStart={(e) => {
-              e.dataTransfer.setData("text/plain", refLabel);
-              onDragSourceStart(refLabel, row.commit.oid);
-            }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              onGhostHover(row.commit.oid, refLabel);
-            }}
-            onDragEnd={onGhostEnd}
-            onDrop={(e) => {
-              e.preventDefault();
-              onGhostDrop(row.commit.oid, refLabel);
-            }}
-            onClick={() => onSelect(row.commit.oid)}
-          >
-            <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <span className="commit-summary">{row.commit.summary || "(no message)"}</span>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                  {row.commit.refs.slice(0, 3).map((refName) => (
+              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                  {wtLabel && (
                     <span
-                      key={refName}
-                      className={`badge ${
-                        refName === "HEAD"
-                          ? "badge-coral"
-                          : refName.startsWith("tag:")
-                          ? "badge-violet"
-                          : ""
-                      }`}
+                      className="ref-pill badge-violet"
+                      title={`Worktree: ${wtLabel}`}
                     >
-                      {refName}
+                      <Layers size={9} /> WT
                     </span>
-                  ))}
-                  <span className="mono" style={{ color: "var(--text-muted)", fontSize: 11 }}>
-                    {row.commit.shortOid}
-                  </span>
+                  )}
+
+                  {row.commit.refs.slice(0, 2).map((refName) => {
+                    const kind = classifyRef(refName);
+                    return (
+                      <span
+                        key={refName}
+                        className={`ref-pill ${
+                          kind === "head"
+                            ? "badge-coral"
+                            : kind === "tag"
+                              ? "badge-amber"
+                              : kind === "remote"
+                                ? "ref-pill-remote"
+                                : "badge-emerald"
+                        }`}
+                        title={refName}
+                      >
+                        {kind === "head" && <Star size={9} />}
+                        {kind === "local" && <GitBranch size={9} />}
+                        {kind === "remote" && <Cloud size={9} />}
+                        {kind === "tag" && <Tag size={9} />}
+                        <span>{formatRefLabel(refName)}</span>
+                      </span>
+                    );
+                  })}
+
                   <span
+                    className="commit-summary"
                     style={{
-                      color: "var(--text-secondary)",
-                      fontSize: 11,
-                      minWidth: 96,
-                      textAlign: "right",
+                      flex: 1,
+                      minWidth: 0,
+                      fontWeight: isSelected || isHead ? 600 : 400,
                     }}
                   >
-                    {row.commit.authorName}
+                    {row.commit.summary || "(no message)"}
                   </span>
-                </div>
-              </div>
 
-              {zoomOrbit === "micro" && (
-                <div style={{ display: "flex", gap: 10, fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                  <span>{row.commit.authorEmail}</span>
-                  <span>{new Date(row.commit.timestampEpoch * 1000).toLocaleString()}</span>
-                  <span>{row.commit.parents.length} parent(s)</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+                    <span
+                      style={{
+                        color: "var(--text-secondary)",
+                        fontSize: 11,
+                        width: 96,
+                        textAlign: "right",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {row.commit.authorName}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        color: "var(--text-muted)",
+                        fontSize: 10.5,
+                        width: 38,
+                        textAlign: "right",
+                      }}
+                    >
+                      {relativeAge(row.commit.timestampEpoch)}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        color: "var(--text-muted)",
+                        fontSize: 11,
+                        width: 56,
+                        textAlign: "right",
+                      }}
+                    >
+                      {row.commit.shortOid}
+                    </span>
+                  </div>
                 </div>
-              )}
+
+                {zoomOrbit === "micro" && (
+                  <div style={{ display: "flex", gap: 10, fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+                    <span>{row.commit.authorEmail}</span>
+                    <span>{new Date(row.commit.timestampEpoch * 1000).toLocaleString()}</span>
+                    <span>{row.commit.parents.length} parent(s)</span>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }

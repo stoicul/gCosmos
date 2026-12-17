@@ -2,11 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AbsorbSuggestion,
   AppSettings,
+  AvailableRelease,
   BackdropEffect,
   BatchFetchEntry,
   BisectState,
   BlameLine,
   BloatObject,
+  BranchNetSummary,
   CommitDetailResponse,
   ConflictDetailResponse,
   DoctorReport,
@@ -15,6 +17,7 @@ import type {
   FileHistoryEntry,
   ForgePullRequest,
   GitConfigSettings,
+  GraphScope,
   IgnoreRuleMatch,
   ImageDiffData,
   LfsStatusInfo,
@@ -28,6 +31,7 @@ import type {
   StackBranchNode,
   StagingLane,
   SubmoduleInfo,
+  WorkspaceFolder,
   WorktreeInfo,
 } from "./types";
 
@@ -45,11 +49,13 @@ export async function runGitDoctor(repoPath?: string): Promise<DoctorReport> {
 
 export async function openRepoObservatory(
   repoPath: string,
-  commitLimit = 300
+  commitLimit = 300,
+  scope: GraphScope = "local"
 ): Promise<RepoObservatoryPayload> {
   return invoke<RepoObservatoryPayload>("open_repo_observatory", {
     repoPath,
     commitLimit,
+    scope,
   });
 }
 
@@ -65,8 +71,26 @@ export async function dryRunMerge(
   });
 }
 
-export async function scanWorkspaceRepos(rootPath: string): Promise<RepoSummary[]> {
-  return invoke<RepoSummary[]>("scan_workspace_repos", { rootPath });
+export async function scanWorkspaceRepos(
+  rootPath: string,
+  maxDepth = 3
+): Promise<RepoSummary[]> {
+  return invoke<RepoSummary[]>("scan_workspace_repos", { rootPath, maxDepth });
+}
+
+export async function scanWorkspaceFolders(
+  folders: WorkspaceFolder[]
+): Promise<Record<string, RepoSummary[]>> {
+  return invoke<Record<string, RepoSummary[]>>("scan_workspace_folders", { folders });
+}
+
+export async function pickFolderDialog(
+  initialPath?: string | null
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("pick_folder_dialog", {
+    initialPath: initialPath ?? null,
+  });
 }
 
 export async function getWorkingFileDiff(
@@ -98,6 +122,26 @@ export async function getCommitFileDiff(
   return invoke<FileDiffResponse>("get_commit_file_diff", {
     repoPath,
     oid,
+    filePath,
+  });
+}
+
+export async function getBranchNetSummary(
+  repoPath: string
+): Promise<BranchNetSummary | null> {
+  return invoke<BranchNetSummary | null>("get_branch_net_summary", { repoPath });
+}
+
+export async function getRangeFileDiff(
+  repoPath: string,
+  baseOid: string,
+  headOid: string,
+  filePath: string
+): Promise<FileDiffResponse> {
+  return invoke<FileDiffResponse>("get_range_file_diff", {
+    repoPath,
+    baseOid,
+    headOid,
     filePath,
   });
 }
@@ -664,27 +708,56 @@ export async function batchFetchRepos(
   return invoke<BatchFetchEntry[]>("batch_fetch_repos_cmd", { repoPaths });
 }
 
+function normalizeLoadedSettings(merged: AppSettings): AppSettings {
+  let folders = Array.isArray(merged.workspaceFolders)
+    ? merged.workspaceFolders.filter((f) => f && typeof f.path === "string" && f.path.trim().length > 0)
+    : [];
+  if (folders.length === 0) {
+    const root = merged.workspacePath?.trim() || "D:\\development";
+    const trimmed = root.replace(/[\\/]+$/, "");
+    const segs = trimmed.split(/[\\/]/).filter(Boolean);
+    const name = segs[segs.length - 1] ?? "Space";
+    folders = [
+      {
+        id: "space-default",
+        name,
+        path: root,
+        maxDepth: 3,
+        isCollapsed: false,
+      },
+    ];
+  }
+  return {
+    ...merged,
+    workspacePath: folders[0]?.path ?? merged.workspacePath,
+    workspaceFolders: folders,
+  };
+}
+
 export async function loadAppSettings(fallback: AppSettings): Promise<AppSettings> {
   if (!isTauriRuntime()) {
     try {
       const raw = window.localStorage.getItem(LOCAL_SETTINGS_KEY);
       if (raw) {
-        return { ...fallback, ...(JSON.parse(raw) as Partial<AppSettings>) };
+        return normalizeLoadedSettings({
+          ...fallback,
+          ...(JSON.parse(raw) as Partial<AppSettings>),
+        });
       }
     } catch {
       // ignore localStorage errors
     }
-    return fallback;
+    return normalizeLoadedSettings(fallback);
   }
   const loaded = await invoke<Partial<AppSettings>>("settings_load");
-  return {
+  return normalizeLoadedSettings({
     ...fallback,
     ...loaded,
     projectAppearances: {
       ...fallback.projectAppearances,
       ...(loaded.projectAppearances ?? {}),
     },
-  };
+  });
 }
 
 export async function saveAppSettings(settings: AppSettings): Promise<void> {
@@ -769,4 +842,23 @@ export async function openPrWorktree(
     headRef,
     worktreePath,
   });
+}
+
+export async function updaterAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return "0.3.0";
+  return invoke<string>("updater_app_version");
+}
+
+export async function updaterCheck(force = false): Promise<AvailableRelease | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<AvailableRelease | null>("updater_check", { force });
+}
+
+export async function updaterInstallAndRestart(
+  release: AvailableRelease
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("Auto-update is only available inside the Windows desktop app.");
+  }
+  await invoke<void>("updater_install_and_restart", { release });
 }
