@@ -1109,7 +1109,13 @@ export const ConstellationCanvas: React.FC<{
               >
                 <Plus size={12} />
               </button>
-              <button type="button" className="btn" style={{ padding: "2px 7px", fontSize: 10.5 }} onClick={fitCanvas}>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: "2px 7px", fontSize: 10.5 }}
+                title="Fit constellation to viewport"
+                onClick={fitCanvas}
+              >
                 <Maximize2 size={10} /> Fit
               </button>
             </div>

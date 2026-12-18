@@ -398,6 +398,7 @@ struct SettingsModalView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(store.settings.workspaceFolders.count <= 1)
+                            .help("Remove Space")
                         }
                     }
 

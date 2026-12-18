@@ -178,7 +178,7 @@ export const ProjectTabBar: React.FC<{
               style={{ background: resolved.accentPrimary }}
             />
             <span className="project-tab-label">{projectName}</span>
-            <span className="project-tab-chip">
+            <span className="project-tab-chip" title={`Main repository branch: ${mainBranchLabel}`}>
               <GitBranch size={10} /> {mainBranchLabel}
             </span>
           </button>
@@ -220,6 +220,7 @@ export const ProjectTabBar: React.FC<{
               <span
                 className="pr-check-dot"
                 style={{ background: checkStatusColor(activePr.checksState) }}
+                title={`CI checks: ${activePr.checksState || "unknown"}`}
               />
               <GitPullRequest size={11} color="#34d399" />
               <span className="project-tab-label">
@@ -239,6 +240,7 @@ export const ProjectTabBar: React.FC<{
           <div className="tabbar-menu-anchor">
             <button
               className={`project-tab ${prMenuOpen || activePr ? "active" : ""}`}
+              title="Browse & switch open Pull Requests"
               onClick={() => setPrMenuOpen((v) => !v)}
             >
               <GitPullRequest size={11} color="#34d399" />
@@ -254,6 +256,7 @@ export const ProjectTabBar: React.FC<{
                   <button
                     className="btn"
                     style={{ padding: "2px 7px", fontSize: 11 }}
+                    title="Refresh Pull Requests"
                     disabled={prLoading}
                     onClick={() => onRefreshPrs(activeProjectRoot)}
                   >

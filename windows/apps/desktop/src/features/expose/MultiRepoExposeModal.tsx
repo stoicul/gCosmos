@@ -42,7 +42,7 @@ export function MultiRepoExposeModal({
             <button className="btn btn-primary" disabled={fetching || repos.length === 0} onClick={() => void runBatchFetch()}>
               <CloudDownload size={14} /> {fetching ? "Fetching..." : "Fetch All Remotes"}
             </button>
-            <button className="btn" onClick={onClose}>
+            <button className="btn" onClick={onClose} aria-label="Close Multi-Repo Exposé" title="Close Multi-Repo Exposé">
               <X size={14} />
             </button>
           </div>

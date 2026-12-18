@@ -176,6 +176,7 @@ struct ProjectTabBarView: View {
                     }
                     .buttonStyle(.plain)
                     .fixedSize(horizontal: true, vertical: false)
+                    .help("Browse & switch open Pull Requests")
                     .popover(isPresented: $prPopoverOpen, arrowEdge: .bottom) {
                         prsPopover(root: root, prs: prs, activePr: activePr, prLoading: prLoading)
                     }

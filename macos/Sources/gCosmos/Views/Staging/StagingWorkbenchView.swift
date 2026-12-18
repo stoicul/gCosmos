@@ -133,6 +133,7 @@ struct StagingWorkbenchView: View {
                                     }
                                     .menuStyle(.borderlessButton)
                                     .frame(width: 22)
+                                    .help("Assign file to Commit Bucket or Quarantine")
 
                                     Button {
                                         Task {
@@ -146,6 +147,7 @@ struct StagingWorkbenchView: View {
                                             .foregroundColor(Color(hex: "#34D399"))
                                     }
                                     .buttonStyle(.plain)
+                                    .help("Stage file")
 
                                     Button {
                                         Task {
@@ -389,6 +391,7 @@ struct StagingWorkbenchView: View {
                                                         .foregroundColor(appearance.textMutedColor)
                                                 }
                                                 .buttonStyle(.plain)
+                                                .help("Remove file from lane")
                                             }
                                         }
                                     }

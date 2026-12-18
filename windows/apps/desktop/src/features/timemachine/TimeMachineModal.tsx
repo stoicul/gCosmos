@@ -32,7 +32,7 @@ export function TimeMachineModal({
             <strong>Visual Time Machine</strong>
             <span className="badge badge-violet">{snapshots.length} snapshots</span>
           </div>
-          <button className="btn" onClick={onClose} aria-label="Close Time Machine">
+          <button className="btn" onClick={onClose} aria-label="Close Time Machine" title="Close Time Machine">
             <X size={14} />
           </button>
         </div>

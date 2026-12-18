@@ -67,12 +67,14 @@ struct RebaseStudioView: View {
                                             }
                                             .buttonStyle(.plain)
                                             .disabled(idx == 0)
+                                            .help("Move commit up")
 
                                             Button { moveItem(from: idx, to: idx + 1) } label: {
                                                 Image(systemName: "arrow.down")
                                             }
                                             .buttonStyle(.plain)
                                             .disabled(idx == items.count - 1)
+                                            .help("Move commit down")
 
                                             Picker("Action", selection: Binding(
                                                 get: { items[idx].action },

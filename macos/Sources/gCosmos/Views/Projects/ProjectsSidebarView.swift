@@ -8,25 +8,26 @@ struct ProjectsSidebarView: View {
 
     @State private var filterText = ""
     @State private var rescanning = false
+    @State private var inactiveCollapsed = true
     @State private var palettePopoverRepo: RepoSummary?
 
-    private func filteredRepos(in folder: WorkspaceFolder) -> [RepoSummary] {
-        let list = store.reposByFolderId[folder.id] ?? []
+    private func matchesFilter(_ repo: RepoSummary, folder: WorkspaceFolder) -> Bool {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return true }
+        return repo.repoName.lowercased().contains(q)
+            || (repo.headRef ?? "").lowercased().contains(q)
+            || repo.rootPath.lowercased().contains(q)
+            || folder.name.lowercased().contains(q)
+    }
+
+    private func filteredRepos(in folder: WorkspaceFolder, hideInactiveInLive: Bool) -> [RepoSummary] {
+        let list = store.reposByFolderId[folder.id] ?? []
+        let matching = list.filter { matchesFilter($0, folder: folder) }
         let base: [RepoSummary]
-        if q.isEmpty {
-            if store.activeView == .live && !store.showOlderInLive {
-                base = list.filter { store.isRepoActiveInLive($0) }
-            } else {
-                base = list
-            }
+        if hideInactiveInLive {
+            base = matching.filter { store.isRepoActiveInLive($0) }
         } else {
-            base = list.filter { repo in
-                repo.repoName.lowercased().contains(q)
-                    || (repo.headRef ?? "").lowercased().contains(q)
-                    || repo.rootPath.lowercased().contains(q)
-                    || folder.name.lowercased().contains(q)
-            }
+            base = matching.filter { !store.isRepoInactive20d($0) }
         }
         if store.activeView == .live {
             return base.sorted { a, b in
@@ -40,6 +41,34 @@ struct ProjectsSidebarView: View {
             }
         }
         return base
+    }
+
+    private func inactiveEntries() -> [(repo: RepoSummary, hint: String?)] {
+        var seen = Set<String>()
+        var result: [(repo: RepoSummary, hint: String?)] = []
+        let multiFolder = store.settings.workspaceFolders.count > 1
+        for folder in store.settings.workspaceFolders {
+            for repo in (store.reposByFolderId[folder.id] ?? []) {
+                guard matchesFilter(repo, folder: folder), store.isRepoInactive20d(repo) else { continue }
+                let key = ThemeCatalog.normalizeProjectKey(repo.rootPath)
+                guard seen.insert(key).inserted else { continue }
+                let sub = relativeSubpath(repo: repo, folder: folder)
+                let hint: String?
+                if multiFolder {
+                    hint = sub.map { "\(folder.name)/\($0)" } ?? folder.name
+                } else {
+                    hint = sub
+                }
+                result.append((repo: repo, hint: hint))
+            }
+        }
+        result.sort { a, b in
+            let ad = store.effectiveProjectActivityDate(a.repo) ?? .distantPast
+            let bd = store.effectiveProjectActivityDate(b.repo) ?? .distantPast
+            if ad != bd { return ad > bd }
+            return a.repo.repoName.localizedCaseInsensitiveCompare(b.repo.repoName) == .orderedAscending
+        }
+        return result
     }
 
     private func relativeSubpath(repo: RepoSummary, folder: WorkspaceFolder) -> String? {
@@ -74,40 +103,38 @@ struct ProjectsSidebarView: View {
 
             Divider().overlay(appearance.borderSubtleColor)
 
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(store.workspaceRepos) { repo in
-                        let key = ThemeCatalog.normalizeProjectKey(repo.rootPath)
-                        let isActive = store.activeProjectRoot.map { ThemeCatalog.normalizeProjectKey($0) == key } ?? false
-                        let resolved = ThemeCatalog.resolveEffectiveAppearance(settings: store.settings, projectRoot: repo.rootPath)
-
-                        Button {
-                            store.selectProject(repo.rootPath)
-                        } label: {
-                            VStack(spacing: 2) {
-                                Circle()
-                                    .fill(resolved.accentColor)
-                                    .frame(width: 7, height: 7)
-                                Text(String(repo.repoName.prefix(2)).uppercased())
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(appearance.textPrimaryColor)
+            ScrollView(showsIndicators: false) {
+                let isFilteringRail = !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let hideInactiveInLiveRail = store.activeView == .live && !store.showOlderInLive && !isFilteringRail
+                let railActive: [RepoSummary] = {
+                    var seen = Set<String>()
+                    var list: [RepoSummary] = []
+                    for folder in store.settings.workspaceFolders {
+                        if folder.isCollapsed && !isFilteringRail { continue }
+                        for repo in filteredRepos(in: folder, hideInactiveInLive: hideInactiveInLiveRail) {
+                            let k = ThemeCatalog.normalizeProjectKey(repo.rootPath)
+                            if seen.insert(k).inserted {
+                                list.append(repo)
                             }
-                            .frame(width: 34, height: 34)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .fill(isActive ? appearance.elevatedColor : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(isActive ? resolved.accentColor : appearance.borderSubtleColor, lineWidth: 1)
-                            )
                         }
-                        .buttonStyle(.plain)
-                        .help("\(repo.repoName) (\(repo.headRef ?? "detached"))")
-                        .contextMenu {
-                            Button("Customize Project Theme...") {
-                                store.openSettings(tab: .projects, focusProject: repo.rootPath)
-                            }
+                    }
+                    return list
+                }()
+                let railInactive: [RepoSummary] = (!hideInactiveInLiveRail && (!inactiveCollapsed || isFilteringRail))
+                    ? inactiveEntries().map(\.repo)
+                    : []
+                VStack(spacing: 6) {
+                    ForEach(railActive) { repo in
+                        collapsedRailButton(repo: repo, inactive: false)
+                    }
+                    if !railInactive.isEmpty {
+                        if !railActive.isEmpty {
+                            Divider()
+                                .overlay(appearance.borderSubtleColor)
+                                .help("Inactive projects (>\(ObservatoryStore.inactiveCutoffDays) days)")
+                        }
+                        ForEach(railInactive) { repo in
+                            collapsedRailButton(repo: repo, inactive: true)
                         }
                     }
                 }
@@ -122,6 +149,43 @@ struct ProjectsSidebarView: View {
         }
     }
 
+    @ViewBuilder
+    private func collapsedRailButton(repo: RepoSummary, inactive: Bool) -> some View {
+        let key = ThemeCatalog.normalizeProjectKey(repo.rootPath)
+        let isActive = store.activeProjectRoot.map { ThemeCatalog.normalizeProjectKey($0) == key } ?? false
+        let resolved = ThemeCatalog.resolveEffectiveAppearance(settings: store.settings, projectRoot: repo.rootPath)
+
+        Button {
+            store.selectProject(repo.rootPath)
+        } label: {
+            VStack(spacing: 2) {
+                Circle()
+                    .fill(resolved.accentColor)
+                    .frame(width: 7, height: 7)
+                Text(String(repo.repoName.prefix(2)).uppercased())
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(appearance.textPrimaryColor)
+            }
+            .frame(width: 34, height: 34)
+            .opacity((inactive && !isActive) ? 0.65 : 1.0)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isActive ? appearance.elevatedColor : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(isActive ? resolved.accentColor : appearance.borderSubtleColor, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("\(repo.repoName) (\(repo.headRef ?? "detached"))\(inactive ? " · Inactive (>\(ObservatoryStore.inactiveCutoffDays)d)" : "")")
+        .contextMenu {
+            Button("Customize Project Theme...") {
+                store.openSettings(tab: .projects, focusProject: repo.rootPath)
+            }
+        }
+    }
+
     private var expandedSidebar: some View {
         let isFiltering = !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
@@ -131,6 +195,7 @@ struct ProjectsSidebarView: View {
                 Image(systemName: "folder.badge.gearshape")
                     .font(.system(size: 12))
                     .foregroundColor(appearance.accentColor)
+                    .help("Workspace Spaces & Repositories")
                 Text("SPACES (\(store.workspaceRepos.count))")
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.8)
@@ -201,6 +266,7 @@ struct ProjectsSidebarView: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(appearance.borderSubtleColor, lineWidth: 1))
             .padding(.horizontal, 8)
             .padding(.bottom, store.activeView == .live ? 5 : 8)
+            .help("Filter projects by name, branch, or path")
 
             if store.activeView == .live {
                 let totalCount = store.workspaceRepos.count
@@ -231,10 +297,17 @@ struct ProjectsSidebarView: View {
             Divider().overlay(appearance.borderSubtleColor)
 
             ScrollView {
+                let hideInactiveInLive = store.activeView == .live && !store.showOlderInLive && !isFiltering
+                let inactiveItems: [(repo: RepoSummary, hint: String?)] = hideInactiveInLive ? [] : inactiveEntries()
+                let isInactiveOpen = isFiltering || !inactiveCollapsed
+
                 LazyVStack(spacing: 10) {
                     ForEach(store.settings.workspaceFolders) { folder in
-                        let repos = filteredRepos(in: folder)
-                        if store.activeView == .live && !store.showOlderInLive && !isFiltering && repos.isEmpty {
+                        let allInFolder = store.reposByFolderId[folder.id] ?? []
+                        let activeCountInFolder = allInFolder.filter { !store.isRepoInactive20d($0) }.count
+                        let inactiveCountInFolder = allInFolder.count - activeCountInFolder
+                        let repos = filteredRepos(in: folder, hideInactiveInLive: hideInactiveInLive)
+                        if (hideInactiveInLive || isFiltering) && repos.isEmpty {
                             EmptyView()
                         } else {
                             VStack(alignment: .leading, spacing: 4) {
@@ -257,8 +330,9 @@ struct ProjectsSidebarView: View {
                                     Circle()
                                         .fill(Color(hex: "#34D399"))
                                         .frame(width: 6, height: 6)
+                                        .help("Space has live activity")
                                 }
-                                Text("\(repos.count)")
+                                Text("\(activeCountInFolder)")
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                     .foregroundColor(appearance.textMutedColor)
                             }
@@ -276,7 +350,7 @@ struct ProjectsSidebarView: View {
                             .onTapGesture {
                                 store.toggleWorkspaceFolderCollapsed(id: folder.id)
                             }
-                            .help("\(folder.path) (depth \(folder.maxDepth))")
+                            .help("\(folder.path) (depth \(folder.maxDepth))\(inactiveCountInFolder > 0 ? "\n\(activeCountInFolder) active · \(inactiveCountInFolder) in Inactive (>\(ObservatoryStore.inactiveCutoffDays)d)" : "")")
                             .contextMenu {
                                 Button("Rescan Spaces") {
                                     Task { await store.rescanWorkspace() }
@@ -304,18 +378,60 @@ struct ProjectsSidebarView: View {
 
                             if !folder.isCollapsed || isFiltering {
                                 if repos.isEmpty {
-                                    Text("No repositories found")
+                                    Text(allInFolder.isEmpty ? "No repositories found" : "All \(allInFolder.count) moved to Inactive (>\(ObservatoryStore.inactiveCutoffDays)d)")
                                         .font(.system(size: 10.5))
                                         .foregroundColor(appearance.textMutedColor)
                                         .padding(.leading, 18)
                                         .padding(.vertical, 3)
                                 } else {
                                     ForEach(repos) { repo in
-                                        repoRow(repo: repo, folder: folder)
+                                        repoRow(repo: repo, subpathHint: relativeSubpath(repo: repo, folder: folder))
                                     }
                                 }
                             }
                         }
+                        }
+                    }
+
+                    if !inactiveItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Image(systemName: isInactiveOpen ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(appearance.textMutedColor)
+                                    .frame(width: 10)
+                                Image(systemName: "archivebox")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(appearance.textMutedColor)
+                                Text("Inactive")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(appearance.textMutedColor)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(">\(ObservatoryStore.inactiveCutoffDays)d")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundColor(appearance.textMutedColor)
+                                Text("\(inactiveItems.count)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(appearance.textMutedColor)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(appearance.elevatedColor.opacity(0.32))
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                inactiveCollapsed.toggle()
+                            }
+                            .help("Projects with no updates in over \(ObservatoryStore.inactiveCutoffDays) days — click to \(isInactiveOpen ? "collapse" : "expand")")
+
+                            if isInactiveOpen {
+                                ForEach(inactiveItems, id: \.repo.rootPath) { item in
+                                    repoRow(repo: item.repo, subpathHint: item.hint, dimmed: true)
+                                }
+                            }
                         }
                     }
 
@@ -348,7 +464,7 @@ struct ProjectsSidebarView: View {
     }
 
     @ViewBuilder
-    private func repoRow(repo: RepoSummary, folder: WorkspaceFolder) -> some View {
+    private func repoRow(repo: RepoSummary, subpathHint sub: String?, dimmed: Bool = false) -> some View {
         let key = ThemeCatalog.normalizeProjectKey(repo.rootPath)
         let isActive = store.activeProjectRoot.map { ThemeCatalog.normalizeProjectKey($0) == key } ?? false
         let resolved = ThemeCatalog.resolveEffectiveAppearance(settings: store.settings, projectRoot: repo.rootPath)
@@ -356,7 +472,6 @@ struct ProjectsSidebarView: View {
         let wts = store.worktreesByProject[key] ?? []
         let dirty = repo.dirtyCount + repo.untrackedCount
         let isLiveRepo = store.isProjectLive(repo.rootPath)
-        let sub = relativeSubpath(repo: repo, folder: folder)
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -370,13 +485,16 @@ struct ProjectsSidebarView: View {
                 Spacer()
                 if isLiveRepo {
                     BadgePill(text: "LIVE", color: Color(hex: "#34D399"))
+                        .help("Active within the last 3 minutes")
                 } else if let actDate = store.effectiveProjectActivityDate(repo) {
                     Text(store.elapsedString(from: actDate, now: store.liveClockNow))
                         .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                         .foregroundColor(appearance.textMutedColor)
+                        .help("Last activity: \(actDate.formatted(date: .abbreviated, time: .shortened))")
                 }
                 if dirty > 0 {
                     BadgePill(text: "\(dirty)", color: Color(hex: "#FB923C"))
+                        .help("\(dirty) uncommitted changes")
                 }
                 Button {
                     palettePopoverRepo = repo
@@ -403,32 +521,33 @@ struct ProjectsSidebarView: View {
                     .padding(.leading, 13)
             }
 
+            let displayedBranch: String = {
+                if isActive {
+                    switch store.currentProjectTab {
+                    case .main:
+                        return store.summary?.headRef ?? repo.headRef ?? "detached"
+                    case .worktree(let wtPath):
+                        let wtNorm = ThemeCatalog.normalizeProjectKey(wtPath)
+                        return wts.first { ThemeCatalog.normalizeProjectKey($0.path) == wtNorm }?.branch
+                            ?? store.summary?.headRef ?? repo.headRef ?? "detached"
+                    case .pr:
+                        return store.summary?.headRef ?? repo.headRef ?? "detached"
+                    }
+                }
+                if store.activeView == .live,
+                   let hottest = store.pickMostActiveWorktree(from: wts),
+                   !hottest.isMain,
+                   let branch = hottest.branch
+                {
+                    let mainEpoch = wts.first(where: { $0.isMain })?.lastActivityEpoch ?? 0
+                    if store.isWorktreeLive(hottest) || hottest.lastActivityEpoch >= mainEpoch {
+                        return branch
+                    }
+                }
+                return repo.headRef ?? "detached"
+            }()
+
             HStack(spacing: 5) {
-                let displayedBranch: String = {
-                    if isActive {
-                        switch store.currentProjectTab {
-                        case .main:
-                            return store.summary?.headRef ?? repo.headRef ?? "detached"
-                        case .worktree(let wtPath):
-                            let wtNorm = ThemeCatalog.normalizeProjectKey(wtPath)
-                            return wts.first { ThemeCatalog.normalizeProjectKey($0.path) == wtNorm }?.branch
-                                ?? store.summary?.headRef ?? repo.headRef ?? "detached"
-                        case .pr:
-                            return store.summary?.headRef ?? repo.headRef ?? "detached"
-                        }
-                    }
-                    if store.activeView == .live,
-                       let hottest = store.pickMostActiveWorktree(from: wts),
-                       !hottest.isMain,
-                       let branch = hottest.branch
-                    {
-                        let mainEpoch = wts.first(where: { $0.isMain })?.lastActivityEpoch ?? 0
-                        if store.isWorktreeLive(hottest) || hottest.lastActivityEpoch >= mainEpoch {
-                            return branch
-                        }
-                    }
-                    return repo.headRef ?? "detached"
-                }()
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 9.5))
                 Text(displayedBranch)
@@ -439,16 +558,20 @@ struct ProjectsSidebarView: View {
                     Text("\(wts.count - 1) WT")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundColor(Color(hex: "#A855F7"))
+                        .help("\(wts.count - 1) linked worktree(s)")
                 }
                 if !prs.isEmpty {
                     Text("\(prs.count) PR")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundColor(Color(hex: "#34D399"))
+                        .help("\(prs.count) open pull request(s)")
                 }
             }
             .foregroundColor(appearance.textSecondaryColor)
+            .help("Current branch: \(displayedBranch)")
         }
         .padding(7)
+        .opacity((dimmed && !isActive) ? 0.82 : 1.0)
         .background(
             RoundedRectangle(cornerRadius: 7)
                 .fill(

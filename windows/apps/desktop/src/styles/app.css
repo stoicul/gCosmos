@@ -99,7 +99,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 9px;
-  min-width: 165px;
+  flex-shrink: 0;
 }
 
 .brand-title {
@@ -1428,8 +1428,10 @@ textarea {
 
 /* Collapsed Sidebar Rail */
 .projects-sidebar-collapsed {
-  width: 46px;
+  width: 48px;
   flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1442,22 +1444,32 @@ textarea {
 .rail-sep {
   width: 24px;
   height: 1px;
+  flex-shrink: 0;
   background: var(--border-subtle);
 }
 
 .rail-projects-list {
   flex: 1;
+  min-height: 0;
   width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.rail-projects-list::-webkit-scrollbar {
+  display: none;
 }
 
 .rail-project-btn {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
   background: rgba(var(--bg-elevated-rgb), 0.7);
@@ -1482,6 +1494,7 @@ textarea {
 .rail-initials {
   font-size: 9px;
   font-weight: 700;
+  line-height: 1;
   color: var(--text-primary);
 }
 

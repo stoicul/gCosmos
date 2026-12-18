@@ -1516,6 +1516,7 @@ export function App() {
         <div className="mode-tabs">
           <button
             className={`mode-tab ${activeView === "live" ? "active" : ""}`}
+            title="Live — Real-time workspace activity, active checkouts & edits"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1544,6 +1545,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "history" ? "active" : ""}`}
+            title="History — Commit graph, branches, stashes & tags"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1555,6 +1557,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "constellation" ? "active" : ""}`}
+            title="Constellation — Interactive branch, worktree & commit topology"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1567,6 +1570,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "staging" ? "active" : ""}`}
+            title="Staging — Stage hunks/lines, commit buckets & Time Machine"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1579,6 +1583,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "conflicts" ? "active" : ""}`}
+            title="Conflicts — Visual Block-Lego merge & rebase conflict resolver"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1591,6 +1596,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "rebase" ? "active" : ""}`}
+            title="Rebase — Visual interactive rebase (reorder, reword, squash, drop)"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1602,6 +1608,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "orbit" ? "active" : ""}`}
+            title="Orbit — Worktrees, stacked branches, submodules & Git LFS"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1613,6 +1620,7 @@ export function App() {
           </button>
           <button
             className={`mode-tab ${activeView === "explore" ? "active" : ""}`}
+            title="Explore — Git bisect, file timeline, blame & repository search"
             onClick={() => {
               if (currentProjectTab.kind === "pr" && activeProjectRoot) {
                 selectProjectTab(activeProjectRoot, { kind: "main" });
@@ -1638,7 +1646,7 @@ export function App() {
             onChange={(e) => setRepoInput(e.target.value)}
             placeholder="Local repository path..."
           />
-          <button className="btn btn-primary" type="submit" disabled={loading}>
+          <button className="btn btn-primary" type="submit" disabled={loading} title="Open Repository">
             <FolderOpen size={14} />
           </button>
           <button
@@ -1652,7 +1660,7 @@ export function App() {
           </button>
         </form>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 5, marginLeft: "auto" }}>
           {updateStatus.state === "available" && (
             <button
               className="update-pill available"
@@ -2445,10 +2453,18 @@ export function App() {
                         <Archive size={12} /> {s.message}
                       </span>
                       <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                        <button className="btn-icon" onClick={() => summary && void runMutation(() => applyStash(summary.rootPath, s.reference, true))}>
+                        <button
+                          className="btn-icon"
+                          title={`Pop ${s.reference}`}
+                          onClick={() => summary && void runMutation(() => applyStash(summary.rootPath, s.reference, true))}
+                        >
                           <RotateCcw size={12} />
                         </button>
-                        <button className="btn-icon danger" onClick={() => summary && void runMutation(() => dropStash(summary.rootPath, s.reference))}>
+                        <button
+                          className="btn-icon danger"
+                          title={`Drop ${s.reference}`}
+                          onClick={() => summary && void runMutation(() => dropStash(summary.rootPath, s.reference))}
+                        >
                           <Trash2 size={12} />
                         </button>
                       </div>
@@ -2496,7 +2512,11 @@ export function App() {
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <Tag size={12} /> {t.name}
                       </span>
-                      <button className="btn-icon danger" onClick={() => summary && void runMutation(() => deleteTag(summary.rootPath, t.name))}>
+                      <button
+                        className="btn-icon danger"
+                        title={`Delete tag ${t.name}`}
+                        onClick={() => summary && void runMutation(() => deleteTag(summary.rootPath, t.name))}
+                      >
                         <Trash2 size={12} />
                       </button>
                     </div>

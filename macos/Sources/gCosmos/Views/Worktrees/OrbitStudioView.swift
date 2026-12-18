@@ -33,6 +33,7 @@ struct OrbitStudioView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .help("Prune stale worktree administrative files")
 
                             Button {
                                 Task { await refreshAll() }
@@ -41,6 +42,7 @@ struct OrbitStudioView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .help("Refresh worktrees, stacks, submodules & LFS")
                         }
 
                         HStack(spacing: 6) {
@@ -203,6 +205,7 @@ struct OrbitStudioView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .help("Initialize and recursively update submodules")
                             .disabled(store.loading)
                         }
                         if submodules.isEmpty {

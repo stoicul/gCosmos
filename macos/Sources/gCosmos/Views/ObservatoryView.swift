@@ -217,6 +217,7 @@ struct ObservatoryView: View {
                             .background(RoundedRectangle(cornerRadius: 6).fill(isActive ? appearance.accentColor.opacity(0.16) : Color.clear))
                         }
                         .buttonStyle(.plain)
+                        .help(tooltip(for: tab))
                     }
                 }
                 .padding(2)
@@ -375,6 +376,19 @@ struct ObservatoryView: View {
         case .rebase: return "wand.and.stars"
         case .orbit: return "square.stack.3d.up"
         case .explore: return "safari"
+        }
+    }
+
+    private func tooltip(for tab: ObservatoryTab) -> String {
+        switch tab {
+        case .live: return "Live — Real-time workspace activity, active checkouts & edits"
+        case .history: return "History — Commit graph, branches, stashes & tags"
+        case .constellation: return "Constellation — Interactive branch, worktree & commit topology"
+        case .staging: return "Staging — Stage hunks/lines, commit buckets & Time Machine"
+        case .conflicts: return "Conflicts — Visual Block-Lego merge & rebase conflict resolver"
+        case .rebase: return "Rebase — Visual interactive rebase (reorder, reword, squash, drop)"
+        case .orbit: return "Orbit — Worktrees, stacked branches, submodules & Git LFS"
+        case .explore: return "Explore — Git bisect, file timeline, blame & repository search"
         }
     }
 

@@ -2,12 +2,19 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
-## [Unreleased]
+## [0.4.1] - 2026-12-19
 
-### Windows (Source Updated — Binary Pending Windows Build)
-- Updated branding text to **Git Cosmos** in window title and top navigation.
-- Added the Full-File Commit Diff modal (double-click or context menu in History/Live Changed Files) with unified/split switching, code-block folding, Hide Unchanged toggle, overview ruler, and in-file search (`Ctrl+F`).
-- Fixed stale changed files appearing when switching commits, merge commits, or worktrees (`inspectCommit` OID/generation guards and merge-commit diff handling).
+### Windows Release (`v0.4.1`) — Live Monitor, Constellation Canvas & Full-File Diff
+- Built and released the Windows desktop binary (`gcosmos-desktop.exe`), `gcosmos-probe.exe`, and NSIS installer (`gCosmos_0.4.1_x64-setup.exe`), bringing Windows up to parity with `0.4.0` and `macos-v0.4.1`:
+  - **Live** workspace, separated **History** (`Git History`), and interactive 2D **Constellation Canvas** with layer toggles, Origin remote hubs, PR wiring, and `Isolate` mode.
+  - Updated branding text to **Git Cosmos** in window title, tray tooltip, and top navigation.
+  - Added the Full-File Commit Diff modal (double-click or context menu in History/Live Changed Files) with unified/split switching, code-block folding, Hide Unchanged toggle, overview ruler, and in-file search (`Ctrl+F`).
+  - Fixed stale changed files appearing when switching commits, merge commits, or worktrees (`inspectCommit` OID/generation guards and merge-commit diff handling).
+
+### Projects Sidebar, Rail & UI Polish (Windows & macOS)
+- Collapsed repositories inactive for more than 20 days into an expandable **Inactive (20d+)** group in `ProjectsSidebar` / `ProjectsSidebarView`.
+- Improved collapsed sidebar rail scrolling and sizing on Windows (`app.css`), and added descriptive hover tooltips across workspace tabs, modals, stashes/tags, PR controls, and Orbit Studio actions.
+- Fixed Windows Rust crate compilation imports and dependencies (`gcosmos-core`, `gcosmos-git-cli`, `gcosmos-git-read`).
 
 ## [macos-v0.4.1] - 2026-12-19
 

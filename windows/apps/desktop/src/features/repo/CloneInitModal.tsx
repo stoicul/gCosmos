@@ -41,7 +41,7 @@ export function CloneInitModal({
               <FolderPlus size={14} /> Init Repository
             </button>
           </div>
-          <button className="btn" onClick={onClose}>
+          <button className="btn" onClick={onClose} aria-label="Close Clone / Init" title="Close Clone / Init">
             <X size={14} />
           </button>
         </div>

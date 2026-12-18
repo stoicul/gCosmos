@@ -847,7 +847,7 @@ export async function openPrWorktree(
 }
 
 export async function updaterAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "0.3.0";
+  if (!isTauriRuntime()) return "0.4.1";
   return invoke<string>("updater_app_version");
 }
 

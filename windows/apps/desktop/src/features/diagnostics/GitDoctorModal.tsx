@@ -37,7 +37,7 @@ export function GitDoctorModal({
             <button className="btn" onClick={onRefresh}>
               Re-check
             </button>
-            <button className="btn" onClick={onClose} aria-label="Close Git Doctor">
+            <button className="btn" onClick={onClose} aria-label="Close Git Doctor" title="Close Git Doctor">
               <X size={14} />
             </button>
           </div>

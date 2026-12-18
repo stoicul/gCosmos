@@ -94,6 +94,7 @@ export function OrbitStudio({
             <button
               className="btn"
               style={{ padding: "3px 8px", fontSize: 11 }}
+              title="Prune stale worktree administrative files"
               onClick={() =>
                 void pruneWorktrees(repoPath).then((r) => {
                   onToast(r.summary);
@@ -103,7 +104,12 @@ export function OrbitStudio({
             >
               Prune
             </button>
-            <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => void refreshAll()}>
+            <button
+              className="btn"
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              title="Refresh worktrees, stacks, submodules & LFS"
+              onClick={() => void refreshAll()}
+            >
               <RefreshCw size={12} />
             </button>
           </div>

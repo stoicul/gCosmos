@@ -357,7 +357,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   toast: null,
   loading: false,
   error: null,
-  appVersion: "0.3.0",
+  appVersion: "0.4.1",
   updateStatus: { state: "idle" },
   liveFollowEnabled: true,
   showOlderInLive: false,

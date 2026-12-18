@@ -404,6 +404,8 @@ final class ObservatoryStore: ObservableObject {
 
     nonisolated static let liveRecencyWindowSeconds: TimeInterval = 48 * 3600
     nonisolated static let liveBadgeWindowSeconds: TimeInterval = 180
+    nonisolated static let inactiveCutoffDays: Int = 20
+    nonisolated static let inactiveCutoffSeconds: TimeInterval = TimeInterval(inactiveCutoffDays * 86_400)
 
     func isRecentEpoch(_ epoch: Int64, now: Date = Date()) -> Bool {
         guard epoch > 0 else { return false }
@@ -418,6 +420,13 @@ final class ObservatoryStore: ObservableObject {
         else if diff < 86400 { core = "\(diff / 3600)h" }
         else { core = "\(diff / 86400)d" }
         return includeAgo ? "\(core) ago" : core
+    }
+
+    func isRepoInactive20d(_ repo: RepoSummary, now: Date = Date()) -> Bool {
+        if let d = effectiveProjectActivityDate(repo) {
+            return now.timeIntervalSince(d) > Self.inactiveCutoffSeconds
+        }
+        return (repo.dirtyCount + repo.untrackedCount) == 0
     }
 
     func isRepoActiveInLive(_ repo: RepoSummary, now: Date = Date()) -> Bool {

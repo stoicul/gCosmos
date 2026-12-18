@@ -232,6 +232,7 @@ export const LiveWorkspace: React.FC<{
             <button
               type="button"
               className="btn-icon"
+              title={liveCheckoutsExpanded ? "Collapse Active Checkouts" : "Expand Active Checkouts"}
               style={{ gap: 5, fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", color: "var(--text-muted)" }}
               onClick={() => setLiveCheckoutsExpanded(!liveCheckoutsExpanded)}
             >

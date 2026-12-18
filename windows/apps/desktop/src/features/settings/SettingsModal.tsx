@@ -159,7 +159,7 @@ export const SettingsModal: React.FC<{
             <Settings size={16} color="var(--accent-coral)" />
             <strong>gCosmos Settings — Git, Themes, Transparency &amp; Modes</strong>
           </div>
-          <button className="btn" onClick={() => setSettingsOpen(false)} aria-label="Close settings">
+          <button className="btn" onClick={() => setSettingsOpen(false)} aria-label="Close settings" title="Close Settings">
             <X size={14} />
           </button>
         </div>

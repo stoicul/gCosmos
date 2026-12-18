@@ -384,7 +384,7 @@ pub fn read_commits_scoped(
             .insert(0, "HEAD".to_string());
     }
     if scope != "current" {
-        let iter: Box<dyn Iterator<Item = &BranchInfo>> = if scope == "local" {
+        let iter: Box<dyn Iterator<Item = &BranchRef>> = if scope == "local" {
             Box::new(local_branches.iter())
         } else {
             Box::new(local_branches.iter().chain(remote_branches.iter()))
