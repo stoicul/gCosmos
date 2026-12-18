@@ -554,7 +554,7 @@ struct LiveWorkspaceView: View {
                                 }
 
                                 if store.liveSummaryMode == .perCommit || net == nil {
-                                    if let detail = store.commitDetail {
+                                    if let detail = store.commitDetail, detail.commit.oid == store.selectedCommitOid {
                                         VStack(alignment: .leading, spacing: 5) {
                                             HStack {
                                                 SectionHeaderLabel(
@@ -765,11 +765,31 @@ struct LiveWorkspaceView: View {
                 .stroke(isSelected ? appearance.accentColor.opacity(0.65) : appearance.borderSubtleColor.opacity(0.5), lineWidth: 1)
         )
         .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if !isOverall, let oid {
+                store.openCommitFileFullModal(oid: oid, filePath: file.path)
+            }
+        }
         .onTapGesture {
             if isOverall {
                 store.inspectBranchFile(file.path)
             } else if let oid {
                 store.inspectCommitFile(oid: oid, filePath: file.path)
+            }
+        }
+        .contextMenu {
+            if !isOverall, let oid {
+                Button("View Full File with Changes...") {
+                    store.openCommitFileFullModal(oid: oid, filePath: file.path)
+                }
+                Button("Inspect Diff") {
+                    store.inspectCommitFile(oid: oid, filePath: file.path)
+                }
+                Divider()
+            }
+            Button("Copy File Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.path, forType: .string)
             }
         }
     }
@@ -897,7 +917,10 @@ struct LiveWorkspaceView: View {
                         canStage: false
                     )
                 }
-            } else if let cDiff = store.commitFileDiff {
+            } else if let cDiff = store.commitFileDiff,
+                      let detail = store.commitDetail,
+                      detail.commit.oid == store.selectedCommitOid,
+                      detail.files.contains(where: { $0.path == cDiff.path }) {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")

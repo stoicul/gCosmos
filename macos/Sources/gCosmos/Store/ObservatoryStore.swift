@@ -75,6 +75,12 @@ final class ObservatoryStore: ObservableObject {
     @Published var commandPaletteOpen = false
     @Published var cloneInitOpen = false
     @Published var settingsOpen = false
+    @Published var fullFileModalOpen = false
+    @Published var fullFileModalLoading = false
+    @Published var fullFileModalDiff: FileDiff?
+    @Published var fullFileModalCommitOid: String?
+    @Published var fullFileModalFilePath: String?
+    @Published var fullFileModalError: String?
     @Published var settingsInitialTab: SettingsTab = .appearance
     @Published var settingsFocusProject: String?
 
@@ -112,6 +118,9 @@ final class ObservatoryStore: ObservableObject {
     private var autoFetchTimer: Timer?
     private var toastDismissWork: DispatchWorkItem?
     private var ghostWork: DispatchWorkItem?
+    private var repoLoadGeneration: UInt64 = 0
+    private var commitDetailGeneration: UInt64 = 0
+    private var commitFileDiffGeneration: UInt64 = 0
     private var dragSource: (refLabel: String, oid: String)?
     private var isHydrating = true
 
@@ -978,6 +987,10 @@ final class ObservatoryStore: ObservableObject {
             error = nil
         }
         activityPulse += 1
+        repoLoadGeneration &+= 1
+        let repoGen = repoLoadGeneration
+        let previousRoot = summary?.rootPath
+        let previousSelectedOid = selectedCommitOid
         let limit = commitLimitOverride ?? settings.commitLimit
         let scope = graphScope
         let previousPaths = Set(workingTree.map(\.path))
@@ -985,6 +998,11 @@ final class ObservatoryStore: ObservableObject {
             let payload = try await Task.detached {
                 try GitProcessRunner.shared.openRepoObservatory(repoURL: URL(fileURLWithPath: targetPath), commitLimit: limit, scope: scope)
             }.value
+
+            guard repoLoadGeneration == repoGen else { return }
+
+            let isDifferentRoot = ThemeCatalog.normalizeProjectKey(previousRoot ?? "")
+                != ThemeCatalog.normalizeProjectKey(payload.summary.rootPath)
 
             summary = payload.summary
             layout = payload.layout
@@ -999,21 +1017,32 @@ final class ObservatoryStore: ObservableObject {
                 appendCommandEvent(ev)
             }
 
-            let isDifferentRoot = ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "")
-                != ThemeCatalog.normalizeProjectKey(payload.summary.rootPath)
             if isDifferentRoot {
                 liveSummaryMode = .overall
+                commitDetail = nil
+                commitFileDiff = nil
             }
             repoInput = payload.summary.rootPath
-            if let existingOid = selectedCommitOid, payload.layout.rows.contains(where: { $0.commit.oid == existingOid }) {
-                selectedCommitOid = existingOid
+
+            let nextSelectedOid: String?
+            if !isDifferentRoot,
+               let existingOid = previousSelectedOid,
+               payload.layout.rows.contains(where: { $0.commit.oid == existingOid }) {
+                nextSelectedOid = existingOid
             } else if let headOid = payload.summary.headOid,
                       payload.layout.rows.contains(where: { $0.commit.oid == headOid }) {
-                selectedCommitOid = headOid
+                nextSelectedOid = headOid
             } else {
-                selectedCommitOid = payload.layout.rows.first?.commit.oid
+                nextSelectedOid = payload.layout.rows.first?.commit.oid
             }
-            if let oid = selectedCommitOid {
+            selectedCommitOid = nextSelectedOid
+
+            if isDifferentRoot || nextSelectedOid != previousSelectedOid {
+                commitDetail = nil
+                commitFileDiff = nil
+            }
+
+            if let oid = nextSelectedOid {
                 async let cdTask: Void = loadCommitDetail(oid: oid, repoPath: payload.summary.rootPath)
                 async let bnTask: Void = loadBranchNetSummary(repoPath: payload.summary.rootPath)
                 _ = await (cdTask, bnTask)
@@ -1187,6 +1216,10 @@ final class ObservatoryStore: ObservableObject {
     // MARK: - Commit & Working File Inspection
 
     func selectCommit(_ oid: String) {
+        if selectedCommitOid != oid {
+            commitDetail = nil
+            commitFileDiff = nil
+        }
         selectedCommitOid = oid
         guard let root = summary?.rootPath else { return }
         Task {
@@ -1195,11 +1228,23 @@ final class ObservatoryStore: ObservableObject {
     }
 
     func loadCommitDetail(oid: String, repoPath: String) async {
+        commitDetailGeneration &+= 1
+        let gen = commitDetailGeneration
+        commitFileDiffGeneration &+= 1
+        let fileGen = commitFileDiffGeneration
+
         do {
-            let prevFilePath = commitFileDiff?.path
+            let prevFilePath = (commitDetail?.commit.oid == oid) ? commitFileDiff?.path : nil
             let (detail, ev) = try await Task.detached {
                 try GitProcessRunner.shared.readCommitDetail(repoURL: URL(fileURLWithPath: repoPath), oid: oid)
             }.value
+
+            guard commitDetailGeneration == gen,
+                  selectedCommitOid == oid,
+                  ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                return
+            }
+
             commitDetail = detail
             commitFileDiff = nil
             appendCommandEvent(ev)
@@ -1207,6 +1252,14 @@ final class ObservatoryStore: ObservableObject {
                 let (diff, diffEv) = try await Task.detached {
                     try GitProcessRunner.shared.diffCommitFile(repoURL: URL(fileURLWithPath: repoPath), oid: oid, filePath: targetFile.path)
                 }.value
+
+                guard commitDetailGeneration == gen,
+                      commitFileDiffGeneration == fileGen,
+                      selectedCommitOid == oid,
+                      ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                    return
+                }
+
                 commitFileDiff = diff
                 appendCommandEvent(diffEv)
             }
@@ -1217,15 +1270,54 @@ final class ObservatoryStore: ObservableObject {
 
     func inspectCommitFile(oid: String, filePath: String) {
         guard let root = summary?.rootPath else { return }
+        commitFileDiffGeneration &+= 1
+        let fileGen = commitFileDiffGeneration
+        let repoPath = root
         Task {
             do {
                 let (diff, ev) = try await Task.detached {
-                    try GitProcessRunner.shared.diffCommitFile(repoURL: URL(fileURLWithPath: root), oid: oid, filePath: filePath)
+                    try GitProcessRunner.shared.diffCommitFile(repoURL: URL(fileURLWithPath: repoPath), oid: oid, filePath: filePath)
                 }.value
+                guard commitFileDiffGeneration == fileGen,
+                      selectedCommitOid == oid,
+                      ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                    return
+                }
                 commitFileDiff = diff
                 appendCommandEvent(ev)
             } catch {
                 self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func openCommitFileFullModal(oid: String, filePath: String) {
+        guard let root = summary?.rootPath else { return }
+        fullFileModalCommitOid = oid
+        fullFileModalFilePath = filePath
+        fullFileModalDiff = nil
+        fullFileModalError = nil
+        fullFileModalLoading = true
+        fullFileModalOpen = true
+
+        Task {
+            do {
+                let (diff, ev) = try await Task.detached {
+                    try GitProcessRunner.shared.diffCommitFile(
+                        repoURL: URL(fileURLWithPath: root),
+                        oid: oid,
+                        filePath: filePath,
+                        fullContext: true
+                    )
+                }.value
+                guard fullFileModalCommitOid == oid, fullFileModalFilePath == filePath else { return }
+                fullFileModalDiff = diff
+                fullFileModalLoading = false
+                appendCommandEvent(ev)
+            } catch {
+                guard fullFileModalCommitOid == oid, fullFileModalFilePath == filePath else { return }
+                fullFileModalError = error.localizedDescription
+                fullFileModalLoading = false
             }
         }
     }

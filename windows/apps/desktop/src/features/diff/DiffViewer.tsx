@@ -4,7 +4,52 @@ import type { DiffHunk, DiffLine, FileDiff } from "../../bridge/types";
 import type { DiffViewMode } from "../../stores/appStore";
 import { tokenizeCodeLine } from "./syntaxHighlight";
 
-function renderSyntaxText(text: string, emphasized: boolean, lineKind: DiffLine["kind"]) {
+function highlightTokenWithSearch(
+  text: string,
+  tokenClass: string,
+  searchNeedle: string
+) {
+  if (!searchNeedle) {
+    return <span className={tokenClass}>{text}</span>;
+  }
+  const lower = text.toLowerCase();
+  const needleLower = searchNeedle.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let keyIdx = 0;
+  while (cursor < text.length) {
+    const hit = lower.indexOf(needleLower, cursor);
+    if (hit === -1) {
+      parts.push(
+        <span key={keyIdx++} className={tokenClass}>
+          {text.slice(cursor)}
+        </span>
+      );
+      break;
+    }
+    if (hit > cursor) {
+      parts.push(
+        <span key={keyIdx++} className={tokenClass}>
+          {text.slice(cursor, hit)}
+        </span>
+      );
+    }
+    parts.push(
+      <mark key={keyIdx++} className={`diff-search-mark ${tokenClass}`}>
+        {text.slice(hit, hit + needleLower.length)}
+      </mark>
+    );
+    cursor = hit + needleLower.length;
+  }
+  return <>{parts}</>;
+}
+
+function renderSyntaxText(
+  text: string,
+  emphasized: boolean,
+  lineKind: DiffLine["kind"],
+  searchNeedle = ""
+) {
   const tokens = tokenizeCodeLine(text);
   return (
     <span
@@ -17,37 +62,36 @@ function renderSyntaxText(text: string, emphasized: boolean, lineKind: DiffLine[
       }
     >
       {tokens.map((tok, i) => (
-        <span key={i} className={`tok-${tok.kind}`}>
-          {tok.text}
-        </span>
+        <span key={i}>{highlightTokenWithSearch(tok.text, `tok-${tok.kind}`, searchNeedle)}</span>
       ))}
     </span>
   );
 }
 
-function renderDiffLineContent(line: DiffLine) {
+export function renderDiffLineContent(line: DiffLine, searchQuery = "") {
   const clean = line.content.replace(/\r$/, "");
+  const needle = searchQuery.trim();
   if (!line.spans || line.spans.length === 0) {
-    return renderSyntaxText(clean, false, line.kind);
+    return renderSyntaxText(clean, false, line.kind, needle);
   }
   // Note: Rust span byte offsets match UTF-8; use TextEncoder/slice fallback safely via ASCII/JS string when matching lengths.
   const encoder = new TextEncoder();
   if (encoder.encode(clean).length === clean.length) {
     return line.spans.map((sp, i) => (
       <span key={i}>
-        {renderSyntaxText(clean.slice(sp.start, sp.end), sp.emphasized, line.kind)}
+        {renderSyntaxText(clean.slice(sp.start, sp.end), sp.emphasized, line.kind, needle)}
       </span>
     ));
   }
-  return renderSyntaxText(clean, false, line.kind);
+  return renderSyntaxText(clean, false, line.kind, needle);
 }
 
-interface SplitPair {
+export interface SplitPair {
   left: { line: DiffLine; index: number } | null;
   right: { line: DiffLine; index: number } | null;
 }
 
-function buildSplitPairs(hunk: DiffHunk): SplitPair[] {
+export function buildSplitPairs(hunk: DiffHunk): SplitPair[] {
   const pairs: SplitPair[] = [];
   let i = 0;
   const lines = hunk.lines;

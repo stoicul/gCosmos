@@ -532,7 +532,7 @@ pub fn read_commit_detail(
     oid: &str,
 ) -> Result<(CommitDetail, GitCommandEvent), GitCliError> {
     let format_arg = "--format=%H%n%P%n%an%n%ae%n%at%n%s%n%b%n---GCOSMOS-FILES---";
-    let (output, event) = run_git(
+    let (mut output, mut event) = run_git(
         repo_path,
         &["show", "--numstat", format_arg, oid],
     )?;
@@ -544,65 +544,93 @@ pub fn read_commit_detail(
         });
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let (header_part, files_part) = text
-        .split_once("---GCOSMOS-FILES---")
-        .unwrap_or((text.as_ref(), ""));
+    fn parse_show_detail(
+        oid: &str,
+        raw: &str,
+    ) -> (CommitNode, String, Vec<CommitChangedFile>) {
+        let (header_part, files_part) = raw
+            .split_once("---GCOSMOS-FILES---")
+            .unwrap_or((raw, ""));
 
-    let mut lines = header_part.lines();
-    let full_oid = lines.next().unwrap_or(oid).trim().to_string();
-    let parents: Vec<String> = lines
-        .next()
-        .unwrap_or("")
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
-    let author_name = lines.next().unwrap_or("").trim().to_string();
-    let author_email = lines.next().unwrap_or("").trim().to_string();
-    let timestamp_epoch = lines
-        .next()
-        .unwrap_or("0")
-        .trim()
-        .parse::<i64>()
-        .unwrap_or(0);
-    let summary = lines.next().unwrap_or("").trim().to_string();
-    let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
+        let mut lines = header_part.lines();
+        let full_oid = lines.next().unwrap_or(oid).trim().to_string();
+        let parents: Vec<String> = lines
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect();
+        let author_name = lines.next().unwrap_or("").trim().to_string();
+        let author_email = lines.next().unwrap_or("").trim().to_string();
+        let timestamp_epoch = lines
+            .next()
+            .unwrap_or("0")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0);
+        let summary = lines.next().unwrap_or("").trim().to_string();
+        let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
 
-    let mut files = Vec::new();
-    for line in files_part.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+        let mut files = Vec::new();
+        for line in files_part.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut cols = line.split('\t');
+            let Some(add_s) = cols.next() else { continue };
+            let Some(del_s) = cols.next() else { continue };
+            let Some(path_s) = cols.next() else { continue };
+            let additions = add_s.trim().parse::<usize>().unwrap_or(0);
+            let deletions = del_s.trim().parse::<usize>().unwrap_or(0);
+            let status = if add_s.trim() == "-" && del_s.trim() == "-" {
+                "binary".to_string()
+            } else {
+                "modified".to_string()
+            };
+            files.push(CommitChangedFile {
+                path: path_s.trim().to_string(),
+                status,
+                additions,
+                deletions,
+            });
         }
-        let mut cols = line.split('\t');
-        let Some(add_s) = cols.next() else { continue };
-        let Some(del_s) = cols.next() else { continue };
-        let Some(path_s) = cols.next() else { continue };
-        let additions = add_s.trim().parse::<usize>().unwrap_or(0);
-        let deletions = del_s.trim().parse::<usize>().unwrap_or(0);
-        let status = if add_s.trim() == "-" && del_s.trim() == "-" {
-            "binary".to_string()
-        } else {
-            "modified".to_string()
+
+        let commit = CommitNode {
+            short_oid: full_oid.chars().take(7).collect(),
+            oid: full_oid,
+            parents,
+            author_name,
+            author_email,
+            timestamp_epoch,
+            summary,
+            refs: Vec::new(),
         };
-        files.push(CommitChangedFile {
-            path: path_s.trim().to_string(),
-            status,
-            additions,
-            deletions,
-        });
+        (commit, body, files)
     }
 
-    let commit = CommitNode {
-        short_oid: full_oid.chars().take(7).collect(),
-        oid: full_oid,
-        parents,
-        author_name,
-        author_email,
-        timestamp_epoch,
-        summary,
-        refs: Vec::new(),
-    };
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (mut commit, mut body, mut files) = parse_show_detail(oid, &text);
+
+    if files.is_empty() && commit.parents.len() > 1 {
+        if let Ok((merge_out, merge_ev)) = run_git(
+            repo_path,
+            &["show", "-m", "--first-parent", "--numstat", format_arg, oid],
+        ) {
+            if merge_out.status.success() {
+                let merge_text = String::from_utf8_lossy(&merge_out.stdout);
+                let (m_commit, m_body, m_files) = parse_show_detail(oid, &merge_text);
+                if !m_files.is_empty() {
+                    commit = m_commit;
+                    body = m_body;
+                    files = m_files;
+                    output = merge_out;
+                    event = merge_ev;
+                }
+            }
+        }
+    }
+    let _ = output;
 
     Ok((
         CommitDetail {
@@ -618,11 +646,19 @@ pub fn diff_commit_file(
     repo_path: &Path,
     oid: &str,
     file_path: &str,
+    full_context: bool,
 ) -> Result<(FileDiff, GitCommandEvent), GitCliError> {
-    let (output, event) = run_git(
-        repo_path,
-        &["show", "--format=", "--no-color", "--unified=3", oid, "--", file_path],
-    )?;
+    let mut args = vec!["show", "--format=", "--no-color"];
+    if full_context {
+        args.push("--unified=999999");
+    } else {
+        args.push("--unified=3");
+    }
+    args.push(oid);
+    args.push("--");
+    args.push(file_path);
+
+    let (mut output, mut event) = run_git(repo_path, &args)?;
     if !output.status.success() {
         return Err(GitCliError::CommandFailed {
             command: format!("git show {oid} -- {file_path}"),
@@ -630,8 +666,68 @@ pub fn diff_commit_file(
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }
+
+    if full_context && String::from_utf8_lossy(&output.stdout).trim().is_empty() {
+        let (merge_out, merge_ev) = run_git(
+            repo_path,
+            &[
+                "show",
+                "-m",
+                "--first-parent",
+                "--format=",
+                "--no-color",
+                "--unified=999999",
+                oid,
+                "--",
+                file_path,
+            ],
+        )?;
+        if merge_out.status.success() && !String::from_utf8_lossy(&merge_out.stdout).trim().is_empty()
+        {
+            output = merge_out;
+            event = merge_ev;
+        }
+    }
+
     let raw = String::from_utf8_lossy(&output.stdout);
-    let diff = parse_unified_diff(file_path, &raw, false);
+    let mut diff = parse_unified_diff(file_path, &raw, false);
+
+    if full_context && diff.hunks.is_empty() && !diff.is_binary {
+        let spec = format!("{oid}:{file_path}");
+        if let Ok((blob_out, _)) = run_git(repo_path, &["show", &spec]) {
+            if blob_out.status.success() {
+                let text = String::from_utf8_lossy(&blob_out.stdout);
+                let mut raw_lines: Vec<&str> = text.split('\n').collect();
+                if raw_lines.len() > 1 && raw_lines.last() == Some(&"") {
+                    raw_lines.pop();
+                }
+                if !raw_lines.is_empty() {
+                    let lines: Vec<gcosmos_core::DiffLine> = raw_lines
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, line)| gcosmos_core::DiffLine {
+                            kind: gcosmos_core::DiffLineKind::Context,
+                            old_line_no: Some((idx + 1) as u32),
+                            new_line_no: Some((idx + 1) as u32),
+                            content: (*line).to_string(),
+                            spans: Vec::new(),
+                        })
+                        .collect();
+                    let count = lines.len() as u32;
+                    diff.hunks.push(gcosmos_core::DiffHunk {
+                        index: 0,
+                        header: format!("@@ -1,{count} +1,{count} @@ (full file)"),
+                        old_start: 1,
+                        old_lines: count,
+                        new_start: 1,
+                        new_lines: count,
+                        lines,
+                    });
+                }
+            }
+        }
+    }
+
     Ok((diff, event))
 }
 

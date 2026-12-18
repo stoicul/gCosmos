@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
@@ -38,6 +39,7 @@ import { ConflictResolver } from "./features/conflicts/ConflictResolver";
 import { ConstellationCanvas } from "./features/constellation/ConstellationCanvas";
 import { ConstellationGraph } from "./features/constellation/ConstellationGraph";
 import { DiffViewer } from "./features/diff/DiffViewer";
+import { FullFileDiffModal } from "./features/diff/FullFileDiffModal";
 import { CommandTape } from "./features/diagnostics/CommandTape";
 import { GitDoctorModal } from "./features/diagnostics/GitDoctorModal";
 import { MultiRepoExposeModal } from "./features/expose/MultiRepoExposeModal";
@@ -119,7 +121,7 @@ import {
   unstageFiles,
   upsertStagingLane,
 } from "./bridge/gcosmosBridge";
-import type { MutationResult, ProjectTabRef, WorkingTreeFile, WorktreeInfo, ZoomOrbit } from "./bridge/types";
+import type { FileDiff, MutationResult, ProjectTabRef, WorkingTreeFile, WorktreeInfo, ZoomOrbit } from "./bridge/types";
 import { DEFAULT_APP_SETTINGS, useAppStore } from "./stores/appStore";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
@@ -258,6 +260,90 @@ export function App() {
   const [newTagName, setNewTagName] = useState("");
   const [newStashOpen, setNewStashOpen] = useState(false);
   const [newStashMsg, setNewStashMsg] = useState("");
+  const [fullFileModal, setFullFileModal] = useState<{
+    oid: string;
+    filePath: string;
+    diff: FileDiff | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
+  const [commitFileCtxMenu, setCommitFileCtxMenu] = useState<{
+    oid: string;
+    filePath: string;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  const commitFileCtxRef = useRef<HTMLDivElement | null>(null);
+  const repoLoadSeqRef = useRef(0);
+  const commitFileSeqRef = useRef(0);
+
+  const inspectCommitFileSafe = useCallback(
+    (repoPath: string, oid: string, filePath: string) => {
+      const seq = ++commitFileSeqRef.current;
+      void getCommitFileDiff(repoPath, oid, filePath)
+        .then((res) => {
+          const st = useAppStore.getState();
+          if (
+            commitFileSeqRef.current !== seq ||
+            st.selectedCommitOid !== oid ||
+            normalizeProjectKey(st.summary?.rootPath ?? "") !== normalizeProjectKey(repoPath)
+          ) {
+            return;
+          }
+          setCommitFileDiff(res.diff, res.commandEvent);
+        })
+        .catch((err) => {
+          if (commitFileSeqRef.current === seq) {
+            setError(String(err));
+          }
+        });
+    },
+    [setCommitFileDiff, setError]
+  );
+
+  const openFullFileModal = useCallback(
+    (oid: string, filePath: string) => {
+      if (!summary) return;
+      setCommitFileCtxMenu(null);
+      setFullFileModal({ oid, filePath, diff: null, loading: true, error: null });
+      void getCommitFileDiff(summary.rootPath, oid, filePath, true)
+        .then((res) => {
+          appendCommandEvent(res.commandEvent);
+          setFullFileModal((cur) =>
+            cur && cur.oid === oid && cur.filePath === filePath
+              ? { ...cur, diff: res.diff, loading: false }
+              : cur
+          );
+        })
+        .catch((err) => {
+          setFullFileModal((cur) =>
+            cur && cur.oid === oid && cur.filePath === filePath
+              ? { ...cur, loading: false, error: String(err) }
+              : cur
+          );
+        });
+    },
+    [appendCommandEvent, summary]
+  );
+
+  useEffect(() => {
+    if (!commitFileCtxMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (commitFileCtxRef.current && !commitFileCtxRef.current.contains(e.target as Node)) {
+        setCommitFileCtxMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCommitFileCtxMenu(null);
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [commitFileCtxMenu]);
 
   const dragSourceRef = useRef<{ refLabel: string; oid: string } | null>(null);
   const ghostDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -321,6 +407,7 @@ export function App() {
         setLoading(true);
         setError(null);
       }
+      const loadSeq = ++repoLoadSeqRef.current;
       setActivityPulse((p) => p + 1);
       try {
         const st = useAppStore.getState();
@@ -332,6 +419,9 @@ export function App() {
         const limit = commitLimitOverride ?? st.settings.commitLimit ?? 300;
         const previousPaths = new Set(st.workingTree.map((f) => f.path));
         const payload = await openRepoObservatory(targetPath, limit, st.graphScope);
+        if (repoLoadSeqRef.current !== loadSeq) {
+          return;
+        }
         setObservatoryData(
           payload.summary,
           payload.layout,
@@ -1028,22 +1118,44 @@ export function App() {
   useEffect(() => {
     if (!summary || !selectedCommitOid) return;
     let cancelled = false;
-    const prevPath = useAppStore.getState().commitFileDiff?.path ?? null;
-    getCommitDetail(summary.rootPath, selectedCommitOid)
+    const repoPath = summary.rootPath;
+    const targetOid = selectedCommitOid;
+    const fileSeq = ++commitFileSeqRef.current;
+    const stBefore = useAppStore.getState();
+    const prevPath =
+      stBefore.commitDetail?.commit.oid === targetOid
+        ? stBefore.commitFileDiff?.path ?? null
+        : null;
+    getCommitDetail(repoPath, targetOid)
       .then((res) => {
-        if (cancelled) return;
+        const st = useAppStore.getState();
+        if (
+          cancelled ||
+          st.selectedCommitOid !== targetOid ||
+          normalizeProjectKey(st.summary?.rootPath ?? "") !== normalizeProjectKey(repoPath)
+        ) {
+          return;
+        }
         setCommitDetail(res.detail, res.commandEvent);
         const firstTarget =
           (prevPath && res.detail.files.find((f) => f.path === prevPath)) ??
           res.detail.files[0];
         if (firstTarget) {
-          void getCommitFileDiff(summary.rootPath, res.detail.commit.oid, firstTarget.path)
+          void getCommitFileDiff(repoPath, res.detail.commit.oid, firstTarget.path)
             .then((diffRes) => {
-              if (!cancelled) {
+              const latest = useAppStore.getState();
+              if (
+                !cancelled &&
+                commitFileSeqRef.current === fileSeq &&
+                latest.selectedCommitOid === targetOid &&
+                normalizeProjectKey(latest.summary?.rootPath ?? "") === normalizeProjectKey(repoPath)
+              ) {
                 setCommitFileDiff(diffRes.diff, diffRes.commandEvent);
               }
             })
             .catch(() => {});
+        } else {
+          setCommitFileDiff(null);
         }
       })
       .catch(() => {});
@@ -1397,7 +1509,7 @@ export function App() {
     >
       {/* Top Toolbar */}
       <header className="topbar">
-        <div className="brand-group" title="gCosmos — Visual Git Observatory">
+        <div className="brand-group" title="Git Cosmos">
           <BrandLogo size={28} />
         </div>
 
@@ -1921,9 +2033,15 @@ export function App() {
               }}
               onSelectCommitFile={(oid, filePath) => {
                 if (!summary) return;
-                void getCommitFileDiff(summary.rootPath, oid, filePath)
-                  .then((res) => setCommitFileDiff(res.diff, res.commandEvent))
-                  .catch((err) => setError(String(err)));
+                inspectCommitFileSafe(summary.rootPath, oid, filePath);
+              }}
+              onOpenCommitFileFullModal={(oid, filePath) => openFullFileModal(oid, filePath)}
+              onOpenCommitFileContextMenu={(e, oid, filePath) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const left = Math.max(8, Math.min(e.clientX, window.innerWidth - 250));
+                const top = Math.max(8, Math.min(e.clientY + 4, window.innerHeight - 130));
+                setCommitFileCtxMenu({ oid, filePath, top, left });
               }}
               onStageFile={(path) => summary && void runMutation(() => stageFiles(summary.rootPath, [path]))}
               onOpenTerminal={(p) =>
@@ -2534,7 +2652,9 @@ export function App() {
               {selectedRow ? (
                 <div className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <div style={{ fontWeight: 700, fontSize: 13 }}>{selectedRow.commit.summary}</div>
-                  {commitDetail?.body && (
+                  {commitDetail &&
+                    commitDetail.commit.oid === selectedRow.commit.oid &&
+                    commitDetail.body && (
                     <div style={{ fontSize: 12, color: "var(--text-secondary)", whiteSpace: "pre-wrap" }}>
                       {commitDetail.body}
                     </div>
@@ -2547,21 +2667,41 @@ export function App() {
                     {new Date(selectedRow.commit.timestampEpoch * 1000).toLocaleString()}
                   </div>
 
-                  {commitDetail && commitDetail.files.length > 0 && (
+                  {commitDetail &&
+                    commitDetail.commit.oid === selectedRow.commit.oid &&
+                    commitDetail.files.length > 0 && (
                     <div style={{ marginTop: 6, borderTop: "1px solid var(--border-subtle)", paddingTop: 6 }}>
                       <div className="section-header" style={{ marginBottom: 4 }}>
                         <span>Changed Files ({commitDetail.files.length})</span>
+                        <span style={{ fontSize: 10, color: "var(--text-muted)", fontWeight: 400 }}>
+                          Double-click for full file
+                        </span>
                       </div>
                       <div style={{ maxHeight: 150, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
                         {commitDetail.files.map((f) => (
                           <div
                             key={f.path}
                             className={`list-item ${commitFileDiff?.path === f.path ? "active" : ""}`}
+                            title="Click to inspect diff · Double-click or right-click for full file"
                             onClick={() => {
                               if (!summary) return;
-                              void getCommitFileDiff(summary.rootPath, selectedRow.commit.oid, f.path)
-                                .then((res) => setCommitFileDiff(res.diff, res.commandEvent))
-                                .catch((err) => setError(String(err)));
+                              inspectCommitFileSafe(summary.rootPath, selectedRow.commit.oid, f.path);
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              openFullFileModal(selectedRow.commit.oid, f.path);
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const left = Math.max(8, Math.min(e.clientX, window.innerWidth - 250));
+                              const top = Math.max(8, Math.min(e.clientY + 4, window.innerHeight - 130));
+                              setCommitFileCtxMenu({
+                                oid: selectedRow.commit.oid,
+                                filePath: f.path,
+                                top,
+                                left,
+                              });
                             }}
                           >
                             <span className="mono file-label" style={{ display: "flex", alignItems: "center", gap: 5 }}>
@@ -2585,7 +2725,10 @@ export function App() {
               )}
             </div>
 
-            {commitFileDiff && (
+            {commitFileDiff &&
+              commitDetail &&
+              commitDetail.commit.oid === selectedRow?.commit.oid &&
+              commitDetail.files.some((f) => f.path === commitFileDiff.path) && (
               <div style={{ flex: 1, minHeight: 240, display: "flex", flexDirection: "column" }}>
                 <DiffViewer
                   diff={commitFileDiff}
@@ -2730,6 +2873,63 @@ export function App() {
               setLoading(false);
             }
           }}
+        />
+      )}
+
+      {commitFileCtxMenu &&
+        createPortal(
+          <div
+            ref={commitFileCtxRef}
+            className="ctx-menu-popup"
+            style={{ top: commitFileCtxMenu.top, left: commitFileCtxMenu.left }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              className="ctx-menu-item"
+              onClick={() =>
+                openFullFileModal(commitFileCtxMenu.oid, commitFileCtxMenu.filePath)
+              }
+            >
+              View Full File with Changes...
+            </button>
+            <button
+              type="button"
+              className="ctx-menu-item"
+              onClick={() => {
+                const { oid, filePath } = commitFileCtxMenu;
+                setCommitFileCtxMenu(null);
+                if (!summary) return;
+                inspectCommitFileSafe(summary.rootPath, oid, filePath);
+              }}
+            >
+              Inspect Diff in Side Panel
+            </button>
+            <div style={{ height: 1, background: "var(--border-subtle)", margin: "4px 0" }} />
+            <button
+              type="button"
+              className="ctx-menu-item"
+              onClick={() => {
+                void navigator.clipboard?.writeText(commitFileCtxMenu.filePath);
+                setCommitFileCtxMenu(null);
+              }}
+            >
+              Copy File Path
+            </button>
+          </div>,
+          document.body
+        )}
+
+      {fullFileModal && (
+        <FullFileDiffModal
+          filePath={fullFileModal.filePath}
+          oid={fullFileModal.oid}
+          diff={fullFileModal.diff}
+          loading={fullFileModal.loading}
+          error={fullFileModal.error}
+          mode={diffViewMode}
+          onModeChange={setDiffViewMode}
+          onClose={() => setFullFileModal(null)}
         />
       )}
     </div>

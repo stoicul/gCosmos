@@ -172,6 +172,7 @@ struct CosmosSegmentedPicker<T: Hashable>: View {
                             RoundedRectangle(cornerRadius: 5)
                                 .fill(isSelected ? appearance.accentColor.opacity(0.16) : Color.clear)
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

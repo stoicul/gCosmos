@@ -561,49 +561,112 @@ public final class GitProcessRunner: Sendable {
 
     public func readCommitDetail(repoURL: URL, oid: String) throws -> (CommitDetail, GitCommandEvent) {
         let fmt = "%H\t%h\t%P\t%an\t%ae\t%at\t%D\t%s\n--GCOSMOS-BODY--\n%b\n--GCOSMOS-NUMSTAT--"
-        let res = try runGit(cwd: repoURL, args: ["show", "--numstat", "--format=\(fmt)", oid])
+        var res = try runGit(cwd: repoURL, args: ["show", "--numstat", "--format=\(fmt)", oid])
         guard res.succeeded else {
             throw GitCliError.commandFailed(command: "git show \(oid)", exitCode: res.exitCode, stderr: res.stderr)
         }
 
-        let text = res.stdout
-        let partsBody = text.components(separatedBy: "\n--GCOSMOS-BODY--\n")
-        let headerLine = partsBody.first ?? ""
-        let restAfterBody = partsBody.count > 1 ? partsBody[1] : ""
-        let partsNumstat = restAfterBody.components(separatedBy: "\n--GCOSMOS-NUMSTAT--")
-        let body = (partsNumstat.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let numstatSection = partsNumstat.count > 1 ? partsNumstat[1] : ""
+        func parseCommitShowOutput(_ stdout: String) -> (CommitNode, String, [CommitChangedFile]) {
+            let partsBody = stdout.components(separatedBy: "\n--GCOSMOS-BODY--\n")
+            let headerLine = partsBody.first ?? ""
+            let restAfterBody = partsBody.count > 1 ? partsBody[1] : ""
+            let partsNumstat = restAfterBody.components(separatedBy: "\n--GCOSMOS-NUMSTAT--")
+            let body = (partsNumstat.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let numstatSection = partsNumstat.count > 1 ? partsNumstat[1] : ""
 
-        let cols = headerLine.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        let node = CommitNode(
-            oid: cols.count > 0 ? cols[0] : oid,
-            shortOid: cols.count > 1 ? cols[1] : String(oid.prefix(7)),
-            parents: cols.count > 2 ? cols[2].split(separator: " ").map(String.init) : [],
-            authorName: cols.count > 3 ? cols[3] : "",
-            authorEmail: cols.count > 4 ? cols[4] : "",
-            timestampEpoch: cols.count > 5 ? (Int64(cols[5]) ?? 0) : 0,
-            summary: cols.count > 7 ? cols[7] : "",
-            refs: cols.count > 6
-                ? cols[6].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                : []
-        )
+            let cols = headerLine.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            let node = CommitNode(
+                oid: cols.count > 0 ? cols[0] : oid,
+                shortOid: cols.count > 1 ? cols[1] : String(oid.prefix(7)),
+                parents: cols.count > 2 ? cols[2].split(separator: " ").map(String.init) : [],
+                authorName: cols.count > 3 ? cols[3] : "",
+                authorEmail: cols.count > 4 ? cols[4] : "",
+                timestampEpoch: cols.count > 5 ? (Int64(cols[5]) ?? 0) : 0,
+                summary: cols.count > 7 ? cols[7] : "",
+                refs: cols.count > 6
+                    ? cols[6].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    : []
+            )
 
-        var files: [CommitChangedFile] = []
-        for line in numstatSection.split(separator: "\n") {
-            let ns = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard ns.count >= 3 else { continue }
-            let add = Int(ns[0]) ?? 0
-            let del = Int(ns[1]) ?? 0
-            let path = ns[2]
-            files.append(CommitChangedFile(path: path, status: "M", additions: add, deletions: del))
+            var files: [CommitChangedFile] = []
+            for line in numstatSection.split(separator: "\n") {
+                let ns = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard ns.count >= 3 else { continue }
+                let add = Int(ns[0]) ?? 0
+                let del = Int(ns[1]) ?? 0
+                let path = ns[2]
+                files.append(CommitChangedFile(path: path, status: "M", additions: add, deletions: del))
+            }
+            return (node, body, files)
+        }
+
+        var (node, body, files) = parseCommitShowOutput(res.stdout)
+        if files.isEmpty && node.parents.count > 1,
+           let mergeRes = try? runGit(cwd: repoURL, args: ["show", "-m", "--first-parent", "--numstat", "--format=\(fmt)", oid]),
+           mergeRes.succeeded {
+            let parsedMerge = parseCommitShowOutput(mergeRes.stdout)
+            if !parsedMerge.2.isEmpty {
+                node = parsedMerge.0
+                body = parsedMerge.1
+                files = parsedMerge.2
+                res = mergeRes
+            }
         }
 
         return (CommitDetail(commit: node, body: body, files: files), res.event)
     }
 
-    public func diffCommitFile(repoURL: URL, oid: String, filePath: String) throws -> (FileDiff, GitCommandEvent) {
-        let res = try runGit(cwd: repoURL, args: ["show", "--no-color", "--format=", oid, "--", filePath])
-        let diff = DiffEngine.parseUnifiedDiff(path: filePath, rawDiff: res.stdout, staged: false)
+    public func diffCommitFile(
+        repoURL: URL,
+        oid: String,
+        filePath: String,
+        fullContext: Bool = false
+    ) throws -> (FileDiff, GitCommandEvent) {
+        var args = ["show", "--no-color", "--format="]
+        if fullContext {
+            args.append("--unified=999999")
+        }
+        args.append(contentsOf: [oid, "--", filePath])
+
+        var res = try runGit(cwd: repoURL, args: args)
+        if fullContext && res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            res = try runGit(
+                cwd: repoURL,
+                args: ["show", "-m", "--first-parent", "--no-color", "--format=", "--unified=999999", oid, "--", filePath]
+            )
+        }
+        var diff = DiffEngine.parseUnifiedDiff(path: filePath, rawDiff: res.stdout, staged: false)
+        if fullContext && diff.hunks.isEmpty && !diff.isBinary {
+            if let blobRes = try? runGit(cwd: repoURL, args: ["show", "\(oid):\(filePath)"]),
+               blobRes.succeeded {
+                let rawLines = blobRes.stdout.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                let trimmedLines = (rawLines.last == "" && rawLines.count > 1) ? Array(rawLines.dropLast()) : rawLines
+                let lines = trimmedLines.enumerated().map { idx, text in
+                    DiffLine(kind: .context, oldLineNo: idx + 1, newLineNo: idx + 1, content: text)
+                }
+                if !lines.isEmpty {
+                    let hunk = DiffHunk(
+                        index: 0,
+                        header: "@@ -1,\(lines.count) +1,\(lines.count) @@ (full file)",
+                        oldStart: 1,
+                        oldLines: lines.count,
+                        newStart: 1,
+                        newLines: lines.count,
+                        lines: lines
+                    )
+                    diff = FileDiff(
+                        path: filePath,
+                        oldPath: diff.oldPath,
+                        isBinary: false,
+                        staged: false,
+                        additions: 0,
+                        deletions: 0,
+                        hunks: [hunk],
+                        rawPatch: res.stdout
+                    )
+                }
+            }
+        }
         return (diff, res.event)
     }
 

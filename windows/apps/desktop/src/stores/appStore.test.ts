@@ -351,4 +351,72 @@ describe("useAppStore", () => {
     expect(hydrated.zoomOrbit).toBe("macro");
     expect(hydrated.inspectorVisible).toBe(false);
   });
+
+  it("resets selectedCommitOid to new worktree HEAD and clears stale commitDetail when switching roots", () => {
+    const commitA = {
+      oid: "aaaa1111aaaa1111",
+      shortOid: "aaaa111",
+      parents: [],
+      authorName: "Alice",
+      authorEmail: "a@example.com",
+      timestampEpoch: 100,
+      summary: "Commit A",
+      refs: ["main"],
+    };
+    const commitB = {
+      oid: "bbbb2222bbbb2222",
+      shortOid: "bbbb222",
+      parents: [commitA.oid],
+      authorName: "Bob",
+      authorEmail: "b@example.com",
+      timestampEpoch: 200,
+      summary: "Commit B",
+      refs: ["feature"],
+    };
+
+    useAppStore.setState({
+      summary: { ...sampleSummary, rootPath: "D:\\repo\\main", headOid: commitA.oid },
+      selectedCommitOid: commitA.oid,
+      commitDetail: {
+        commit: commitA,
+        body: "",
+        files: [{ path: "old-file.ts", status: "modified", additions: 5, deletions: 1 }],
+      },
+      commitFileDiff: {
+        path: "old-file.ts",
+        oldPath: null,
+        isBinary: false,
+        staged: false,
+        additions: 5,
+        deletions: 1,
+        hunks: [],
+        rawPatch: "",
+      },
+    });
+
+    // Switch to a worktree whose graph includes commitA (ancestor) and HEAD=commitB
+    useAppStore.getState().setObservatoryData(
+      { ...sampleSummary, rootPath: "D:\\repo\\wt-feature", headOid: commitB.oid },
+      {
+        rows: [
+          { commit: commitB, lane: 0, colorIndex: 0, edges: [] },
+          { commit: commitA, lane: 0, colorIndex: 0, edges: [] },
+        ],
+        maxLanes: 1,
+      },
+      [],
+      [],
+      [],
+      [],
+      [],
+      "none",
+      [],
+      []
+    );
+
+    const st = useAppStore.getState();
+    expect(st.selectedCommitOid).toBe(commitB.oid);
+    expect(st.commitDetail).toBeNull();
+    expect(st.commitFileDiff).toBeNull();
+  });
 });

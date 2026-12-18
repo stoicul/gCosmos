@@ -7,7 +7,7 @@ struct gCosmosApp: App {
     @StateObject private var store = ObservatoryStore()
 
     var body: some Scene {
-        WindowGroup("gCosmos — Visual Git Observatory") {
+        WindowGroup("Git Cosmos") {
             ObservatoryView(store: store)
                 .frame(minWidth: 960, minHeight: 620)
         }

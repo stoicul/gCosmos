@@ -117,12 +117,14 @@ export async function getCommitDetail(
 export async function getCommitFileDiff(
   repoPath: string,
   oid: string,
-  filePath: string
+  filePath: string,
+  fullContext = false
 ): Promise<FileDiffResponse> {
   return invoke<FileDiffResponse>("get_commit_file_diff", {
     repoPath,
     oid,
     filePath,
+    fullContext,
   });
 }
 

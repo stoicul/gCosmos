@@ -592,7 +592,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     events
   ) =>
     set((state) => {
+      const prevRoot = (state.summary?.rootPath ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const nextRoot = summary.rootPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const isDifferentRoot = prevRoot !== nextRoot;
+
       const keepCommit =
+        !isDifferentRoot &&
         state.selectedCommitOid &&
         layout.rows.some((r) => r.commit.oid === state.selectedCommitOid)
           ? state.selectedCommitOid
@@ -600,6 +605,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               layout.rows.some((r) => r.commit.oid === summary.headOid)
             ? summary.headOid
             : layout.rows[0]?.commit.oid ?? null;
+      const commitChanged = isDifferentRoot || keepCommit !== state.selectedCommitOid;
       return {
         summary,
         layout,
@@ -611,6 +617,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeOperation,
         conflictedFiles,
         selectedCommitOid: keepCommit,
+        commitDetail: commitChanged ? null : state.commitDetail,
+        commitFileDiff: commitChanged ? null : state.commitFileDiff,
         dryRunPreview: null,
         ghostTargetOid: null,
         error: null,

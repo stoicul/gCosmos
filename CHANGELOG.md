@@ -2,6 +2,23 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
+## [Unreleased]
+
+### Windows (Source Updated — Binary Pending Windows Build)
+- Updated branding text to **Git Cosmos** in window title and top navigation.
+- Added the Full-File Commit Diff modal (double-click or context menu in History/Live Changed Files) with unified/split switching, code-block folding, Hide Unchanged toggle, overview ruler, and in-file search (`Ctrl+F`).
+- Fixed stale changed files appearing when switching commits, merge commits, or worktrees (`inspectCommit` OID/generation guards and merge-commit diff handling).
+
+## [macos-v0.4.1] - 2026-12-19
+
+### Full-File Commit Diff Modal & Code Navigation
+- Added the Full-File Diff modal (double-click or right-click **Open Full File Diff** on any file in History/Live) with full-file `--unified=999999` context, merge-commit/snapshot fallbacks, Unified/Split mode switching, collapsible unchanged code blocks, **Hide Unchanged**, and an interactive diff overview ruler.
+- Added in-file diff search (`⌘F`, match counter, Next/Prev navigation, amber highlights, and automatic block unfolding).
+
+### Commit Inspector & Branding
+- Fixed stale changed files occasionally appearing from previous commits or worktrees when inspecting commits or switching worktree roots.
+- Updated branding text to **Git Cosmos**.
+
 ## [0.4.0] - 2026-12-17
 
 ### Live Monitor, Git History & Dynamic Constellation Canvas

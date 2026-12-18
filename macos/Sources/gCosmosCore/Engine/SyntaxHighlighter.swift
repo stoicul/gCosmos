@@ -112,21 +112,32 @@ public enum SyntaxHighlighter {
         spans: [WordSpan],
         lineKind: DiffLineKind,
         baseTextColor: Color,
-        isLightTheme: Bool
+        isLightTheme: Bool,
+        searchQuery: String = ""
     ) -> AttributedString {
         var result = AttributedString()
         if spans.isEmpty {
             appendSyntaxTokens(text, emphasized: false, lineKind: lineKind, baseTextColor: baseTextColor, isLightTheme: isLightTheme, into: &result)
-            return result
+        } else {
+            let chars = Array(text)
+            for sp in spans {
+                let start = max(0, min(sp.start, chars.count))
+                let end = max(start, min(sp.end, chars.count))
+                if start < end {
+                    let sub = String(chars[start..<end])
+                    appendSyntaxTokens(sub, emphasized: sp.emphasized, lineKind: lineKind, baseTextColor: baseTextColor, isLightTheme: isLightTheme, into: &result)
+                }
+            }
         }
 
-        let chars = Array(text)
-        for sp in spans {
-            let start = max(0, min(sp.start, chars.count))
-            let end = max(start, min(sp.end, chars.count))
-            if start < end {
-                let sub = String(chars[start..<end])
-                appendSyntaxTokens(sub, emphasized: sp.emphasized, lineKind: lineKind, baseTextColor: baseTextColor, isLightTheme: isLightTheme, into: &result)
+        let needle = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !needle.isEmpty {
+            var searchStart = result.startIndex
+            while searchStart < result.endIndex,
+                  let range = result[searchStart...].range(of: needle, options: [.caseInsensitive]) {
+                result[range].backgroundColor = Color(hex: "#F59E0B", alpha: 0.42)
+                result[range].foregroundColor = isLightTheme ? Color(hex: "#0F172A") : Color(hex: "#FEF3C7")
+                searchStart = range.upperBound
             }
         }
         return result

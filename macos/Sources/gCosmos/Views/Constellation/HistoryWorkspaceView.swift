@@ -256,7 +256,7 @@ struct HistoryWorkspaceView: View {
                                 Text(Date(timeIntervalSince1970: TimeInterval(row.commit.timestampEpoch)).formatted())
                                     .font(.system(size: 10.5))
                                     .foregroundColor(appearance.textMutedColor)
-                                if let detail = store.commitDetail, !detail.body.isEmpty {
+                                if let detail = store.commitDetail, detail.commit.oid == row.commit.oid, !detail.body.isEmpty {
                                     Divider().overlay(appearance.borderSubtleColor)
                                     Text(detail.body)
                                         .font(.system(size: 11.5))
@@ -266,10 +266,16 @@ struct HistoryWorkspaceView: View {
                             }
                         }
 
-                        if let detail = store.commitDetail {
+                        if let detail = store.commitDetail, detail.commit.oid == row.commit.oid {
                             CosmosCard(appearance: appearance) {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    SectionHeaderLabel(title: "Changed Files (\(detail.files.count))", appearance: appearance)
+                                    HStack {
+                                        SectionHeaderLabel(title: "Changed Files (\(detail.files.count))", appearance: appearance)
+                                        Spacer()
+                                        Text("Double-click for full file")
+                                            .font(.system(size: 9.5))
+                                            .foregroundColor(appearance.textMutedColor)
+                                    }
                                     ForEach(detail.files) { f in
                                         HStack {
                                             Text(f.path)
@@ -285,15 +291,34 @@ struct HistoryWorkspaceView: View {
                                         .padding(.horizontal, 6)
                                         .background(RoundedRectangle(cornerRadius: 4).fill(store.commitFileDiff?.path == f.path ? appearance.elevatedColor : Color.clear))
                                         .contentShape(Rectangle())
+                                        .onTapGesture(count: 2) {
+                                            store.openCommitFileFullModal(oid: row.commit.oid, filePath: f.path)
+                                        }
                                         .onTapGesture {
                                             store.inspectCommitFile(oid: row.commit.oid, filePath: f.path)
+                                        }
+                                        .contextMenu {
+                                            Button("View Full File with Changes...") {
+                                                store.openCommitFileFullModal(oid: row.commit.oid, filePath: f.path)
+                                            }
+                                            Button("Inspect Diff in Side Panel") {
+                                                store.inspectCommitFile(oid: row.commit.oid, filePath: f.path)
+                                            }
+                                            Divider()
+                                            Button("Copy File Path") {
+                                                NSPasteboard.general.clearContents()
+                                                NSPasteboard.general.setString(f.path, forType: .string)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        if let diff = store.commitFileDiff {
+                        if let diff = store.commitFileDiff,
+                           let detail = store.commitDetail,
+                           detail.commit.oid == row.commit.oid,
+                           detail.files.contains(where: { $0.path == diff.path }) {
                             DiffViewerView(
                                 diff: diff,
                                 mode: $store.diffViewMode,

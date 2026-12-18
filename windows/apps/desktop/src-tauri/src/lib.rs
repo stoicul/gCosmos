@@ -410,11 +410,13 @@ async fn get_commit_file_diff(
     repo_path: String,
     oid: String,
     file_path: String,
+    full_context: Option<bool>,
 ) -> Result<FileDiffResponse, String> {
     run_blocking(move || {
         let path = PathBuf::from(repo_path);
         let (diff, command_event) =
-            diff_commit_file(&path, &oid, &file_path).map_err(|e| e.to_string())?;
+            diff_commit_file(&path, &oid, &file_path, full_context.unwrap_or(false))
+                .map_err(|e| e.to_string())?;
         Ok(FileDiffResponse {
             diff,
             command_event,
@@ -1479,7 +1481,7 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon().cloned() {
                 let _ = TrayIconBuilder::new()
                     .icon(icon)
-                    .tooltip("gCosmos — Visual Git Observatory")
+                    .tooltip("Git Cosmos")
                     .menu(&menu)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => {

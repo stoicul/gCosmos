@@ -110,6 +110,8 @@ export const LiveWorkspace: React.FC<{
   onSelectBranchFile: (filePath: string) => void;
   onSelectCommit: (oid: string) => void;
   onSelectCommitFile: (oid: string, filePath: string) => void;
+  onOpenCommitFileFullModal?: (oid: string, filePath: string) => void;
+  onOpenCommitFileContextMenu?: (e: React.MouseEvent, oid: string, filePath: string) => void;
   onStageFile: (path: string) => void;
   onOpenTerminal: (path: string) => void;
   onOpenStaging: () => void;
@@ -148,6 +150,8 @@ export const LiveWorkspace: React.FC<{
   onSelectBranchFile,
   onSelectCommit,
   onSelectCommitFile,
+  onOpenCommitFileFullModal,
+  onOpenCommitFileContextMenu,
   onStageFile,
   onOpenTerminal,
   onOpenStaging,
@@ -497,7 +501,8 @@ export const LiveWorkspace: React.FC<{
                     const renderFileList = (
                       files: CommitDetail["files"],
                       activePath: string | null | undefined,
-                      onPick: (path: string) => void
+                      onPick: (path: string) => void,
+                      commitOid?: string
                     ) =>
                       files.map((f) => {
                         const isSel = activePath === f.path;
@@ -514,6 +519,17 @@ export const LiveWorkspace: React.FC<{
                             key={f.path}
                             className={`list-item ${isSel ? "active" : ""}`}
                             onClick={() => onPick(f.path)}
+                            onDoubleClick={(e) => {
+                              if (commitOid && onOpenCommitFileFullModal) {
+                                e.stopPropagation();
+                                onOpenCommitFileFullModal(commitOid, f.path);
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              if (commitOid && onOpenCommitFileContextMenu) {
+                                onOpenCommitFileContextMenu(e, commitOid, f.path);
+                              }
+                            }}
                             style={{
                               padding: "6px 8px",
                               border: "1px solid var(--border-subtle)",
@@ -578,7 +594,9 @@ export const LiveWorkspace: React.FC<{
                           </div>
                         )}
 
-                        {(!branchNetSummary || liveSummaryMode === "perCommit") && commitDetail && (
+                        {(!branchNetSummary || liveSummaryMode === "perCommit") &&
+                          commitDetail &&
+                          commitDetail.commit.oid === selectedCommitOid && (
                           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                             <div className="section-header">
                               <span>
@@ -590,8 +608,11 @@ export const LiveWorkspace: React.FC<{
                                 </span>
                               )}
                             </div>
-                            {renderFileList(commitDetail.files, commitFileDiff?.path, (p) =>
-                              onSelectCommitFile(commitDetail.commit.oid, p)
+                            {renderFileList(
+                              commitDetail.files,
+                              commitFileDiff?.path,
+                              (p) => onSelectCommitFile(commitDetail.commit.oid, p),
+                              commitDetail.commit.oid
                             )}
                           </div>
                         )}
@@ -813,7 +834,10 @@ export const LiveWorkspace: React.FC<{
                 />
               </div>
             </div>
-          ) : commitFileDiff ? (
+          ) : commitFileDiff &&
+            commitDetail &&
+            commitDetail.commit.oid === selectedCommitOid &&
+            commitDetail.files.some((f) => f.path === commitFileDiff.path) ? (
             <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
               <div
                 style={{

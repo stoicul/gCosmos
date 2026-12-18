@@ -164,6 +164,9 @@ struct ObservatoryView: View {
         .sheet(isPresented: $store.commandPaletteOpen) {
             CommandPaletteSheetView(store: store, appearance: appearance)
         }
+        .sheet(isPresented: $store.fullFileModalOpen) {
+            FullFileDiffSheetView(store: store, appearance: appearance)
+        }
     }
 
     // MARK: - Top Toolbar
@@ -177,7 +180,7 @@ struct ObservatoryView: View {
             HStack(spacing: 8) {
                 // Brand logo only (title & tagline already live in the window title bar)
                 BrandLogo(size: 26)
-                    .help("gCosmos — Visual Git Observatory")
+                    .help("Git Cosmos")
 
                 // 6 Mode Tabs
                 HStack(spacing: 2) {
