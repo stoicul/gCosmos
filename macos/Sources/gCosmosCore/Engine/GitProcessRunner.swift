@@ -30,14 +30,17 @@ public struct ProcessRunResult: Sendable {
     public var succeeded: Bool { exitCode == 0 }
 }
 
-public final class GitProcessRunner: Sendable {
+public final class GitProcessRunner: @unchecked Sendable {
     public static let shared = GitProcessRunner()
+
+    private let commitEpochLock = NSLock()
+    private var commitEpochCache: [String: Int64] = [:]
 
     private init() {}
 
     // MARK: - Low-Level Process Execution
 
-    public static func enrichedEnvironment(extra: [String: String] = [:]) -> [String: String] {
+    private static let baseEnvironment: [String: String] = {
         var env = ProcessInfo.processInfo.environment
         let currentPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         let prefixPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -48,6 +51,22 @@ public final class GitProcessRunner: Sendable {
         env["PATH"] = parts.joined(separator: ":")
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["LC_ALL"] = "C"
+        return env
+    }()
+
+    private static let resolvedGitURL: URL? = {
+        let fm = FileManager.default
+        for candidate in ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"] {
+            if fm.isExecutableFile(atPath: candidate) {
+                return URL(fileURLWithPath: candidate)
+            }
+        }
+        return nil
+    }()
+
+    public static func enrichedEnvironment(extra: [String: String] = [:]) -> [String: String] {
+        if extra.isEmpty { return baseEnvironment }
+        var env = baseEnvironment
         for (k, v) in extra {
             env[k] = v
         }
@@ -64,8 +83,13 @@ public final class GitProcessRunner: Sendable {
     ) throws -> ProcessRunResult {
         let start = Date()
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [program] + args
+        if program == "git", let gitURL = Self.resolvedGitURL {
+            process.executableURL = gitURL
+            process.arguments = args
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = [program] + args
+        }
         if FileManager.default.fileExists(atPath: cwd.path) {
             process.currentDirectoryURL = cwd
         }
@@ -171,6 +195,10 @@ public final class GitProcessRunner: Sendable {
     // MARK: - Repository Reading & Scanning
 
     public func readRepoSummary(repoURL: URL, lightweight: Bool = false) throws -> RepoSummary {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: repoURL.path) else {
+            throw GitCliError.invalidRepository(repoURL.path)
+        }
         let topRes = try runGit(cwd: repoURL, args: ["rev-parse", "--show-toplevel"])
         guard topRes.succeeded else {
             throw GitCliError.invalidRepository(repoURL.path)
@@ -231,11 +259,12 @@ public final class GitProcessRunner: Sendable {
 
         var dirtyCount = 0
         var untrackedCount = 0
-        var porcelainLines: [String] = []
-        if let stRes = try? runGit(cwd: rootURL, args: ["status", "--porcelain"]), stRes.succeeded {
-            porcelainLines = stRes.stdout.split(separator: "\n").map(String.init)
-            for line in porcelainLines where line.count >= 2 {
-                if line.hasPrefix("??") {
+        var dirtyPaths: [String] = []
+        if let stRes = try? runGit(cwd: rootURL, args: ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], timeoutSeconds: 8), stRes.succeeded {
+            let parsed = Self.parsePorcelainZ(data: stRes.stdoutData)
+            dirtyPaths = parsed.paths
+            for item in parsed.items {
+                if item.status == .untracked {
                     untrackedCount += 1
                 } else {
                     dirtyCount += 1
@@ -244,20 +273,21 @@ public final class GitProcessRunner: Sendable {
         }
 
         let gitDirURL = URL(fileURLWithPath: gitDirPath)
-        let fm = FileManager.default
         let hasIndexLock = fm.fileExists(atPath: gitDirURL.appendingPathComponent("index.lock").path)
 
         var lastActivityEpoch = Self.computeWorktreeActivityEpoch(
             worktreeURL: rootURL,
             gitDirURL: gitDirURL,
-            porcelainLines: porcelainLines,
+            dirtyPaths: dirtyPaths,
             headCommitEpoch: nil
         )
-        if let headLogRes = try? runGit(cwd: rootURL, args: ["log", "-1", "--format=%ct"]), headLogRes.succeeded,
-           let headCommitEp = Int64(headLogRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)),
-           headCommitEp > lastActivityEpoch
-        {
-            lastActivityEpoch = headCommitEp
+        if !lightweight || isDetached {
+            if let headLogRes = try? runGit(cwd: rootURL, args: ["log", "-1", "--format=%ct"]), headLogRes.succeeded,
+               let headCommitEp = Int64(headLogRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)),
+               headCommitEp > lastActivityEpoch
+            {
+                lastActivityEpoch = headCommitEp
+            }
         }
         for b in localBranches where b.lastCommitEpoch > lastActivityEpoch {
             lastActivityEpoch = b.lastCommitEpoch
@@ -301,12 +331,12 @@ public final class GitProcessRunner: Sendable {
                     let dotGitURL = URL(fileURLWithPath: gitdirText.trimmingCharacters(in: .whitespacesAndNewlines))
                     let wtRootURL = dotGitURL.deletingLastPathComponent()
                     if fm.fileExists(atPath: wtRootURL.path),
-                       let stRes = try? runGit(cwd: wtRootURL, args: ["status", "--porcelain=v1", "--untracked-files=normal"], timeoutSeconds: 2),
+                       let stRes = try? runGit(cwd: wtRootURL, args: ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], timeoutSeconds: 4),
                        stRes.succeeded
                     {
-                        let wtLines = stRes.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-                        for line in wtLines where line.count >= 2 {
-                            if line.hasPrefix("??") {
+                        let parsedWt = Self.parsePorcelainZ(data: stRes.stdoutData)
+                        for item in parsedWt.items {
+                            if item.status == .untracked {
                                 untrackedCount += 1
                             } else {
                                 dirtyCount += 1
@@ -315,7 +345,7 @@ public final class GitProcessRunner: Sendable {
                         let wtEp = Self.computeWorktreeActivityEpoch(
                             worktreeURL: wtRootURL,
                             gitDirURL: wtMeta,
-                            porcelainLines: wtLines,
+                            dirtyPaths: parsedWt.paths,
                             headCommitEpoch: nil
                         )
                         if wtEp > lastActivityEpoch { lastActivityEpoch = wtEp }
@@ -356,21 +386,19 @@ public final class GitProcessRunner: Sendable {
         }
 
         let clampedDepth = max(1, min(6, maxDepth))
-        var repos: [RepoSummary] = []
-        var seenPaths = Set<String>()
+        var repoURLs: [URL] = []
+        var seenDirs = Set<String>()
 
         func scanDir(_ dirURL: URL, depth: Int) {
-            guard repos.count < 120 else { return }
+            guard repoURLs.count < 120 else { return }
 
             var isGitDir: ObjCBool = false
             let dotGitPath = dirURL.appendingPathComponent(".git").path
             // Linked worktrees use a `.git` file; keep only primary repositories with `.git` directory.
             if fm.fileExists(atPath: dotGitPath, isDirectory: &isGitDir), isGitDir.boolValue {
-                if let summary = try? readRepoSummary(repoURL: dirURL, lightweight: true) {
-                    let norm = ThemeCatalog.normalizeProjectKey(summary.rootPath)
-                    if seenPaths.insert(norm).inserted {
-                        repos.append(summary)
-                    }
+                let norm = ThemeCatalog.normalizeProjectKey(dirURL.path)
+                if seenDirs.insert(norm).inserted {
+                    repoURLs.append(dirURL)
                 }
                 // Don't recurse inside a Git repository unless we are at root (depth == 0) with no other children.
                 if depth > 0 { return }
@@ -394,11 +422,35 @@ public final class GitProcessRunner: Sendable {
                     continue
                 }
                 scanDir(item, depth: depth + 1)
-                if repos.count >= 120 { return }
+                if repoURLs.count >= 120 { return }
             }
         }
 
         scanDir(rootURL, depth: 0)
+
+        var summaries: [RepoSummary?] = Array(repeating: nil, count: repoURLs.count)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        let lock = NSLock()
+        for (idx, url) in repoURLs.enumerated() {
+            queue.addOperation {
+                if let summary = try? self.readRepoSummary(repoURL: url, lightweight: true) {
+                    lock.lock()
+                    summaries[idx] = summary
+                    lock.unlock()
+                }
+            }
+        }
+        queue.waitUntilAllOperationsAreFinished()
+
+        var repos: [RepoSummary] = []
+        var seenPaths = Set<String>()
+        for summary in summaries.compactMap({ $0 }) {
+            let norm = ThemeCatalog.normalizeProjectKey(summary.rootPath)
+            if seenPaths.insert(norm).inserted {
+                repos.append(summary)
+            }
+        }
         return repos.sorted { $0.repoName.localizedCaseInsensitiveCompare($1.repoName) == .orderedAscending }
     }
 
@@ -454,12 +506,11 @@ public final class GitProcessRunner: Sendable {
         return (commits, res.event)
     }
 
-    public func readWorkingTreeStatus(repoURL: URL) -> ([WorkingTreeFile], GitCommandEvent) {
-        let res = (try? runGit(cwd: repoURL, args: ["status", "--porcelain=v1", "-z"]))
-            ?? ProcessRunResult(exitCode: -1, stdoutData: Data(), stderrData: Data(), durationMs: 0, event: GitCommandEvent(program: "git", argsRedacted: ["status"], cwd: repoURL.path, durationMs: 0, exitCode: -1, stdoutPreview: "", stderrPreview: ""))
-
+    private static func parsePorcelainZ(data: Data) -> (items: [WorkingTreeFile], paths: [String]) {
         var items: [WorkingTreeFile] = []
-        let chunks = res.stdoutData.split(separator: 0)
+        var paths: [String] = []
+        var seenPaths = Set<String>()
+        let chunks = data.split(separator: 0)
         var i = 0
         while i < chunks.count {
             let entry = String(decoding: chunks[i], as: UTF8.self)
@@ -473,6 +524,10 @@ public final class GitProcessRunner: Sendable {
             // For renames/copies in -z mode, the next NUL-delimited record is the original path.
             if x == "R" || x == "C" || y == "R" || y == "C" {
                 if i < chunks.count { i += 1 }
+            }
+
+            if seenPaths.insert(path).inserted {
+                paths.append(path)
             }
 
             if x == "?" && y == "?" {
@@ -490,11 +545,18 @@ public final class GitProcessRunner: Sendable {
                 items.append(WorkingTreeFile(path: path, status: mapStatusChar(y), staged: false))
             }
         }
-
-        return (items, res.event)
+        return (items, paths)
     }
 
-    private func mapStatusChar(_ ch: Character) -> FileStatusKind {
+    public func readWorkingTreeStatus(repoURL: URL) -> ([WorkingTreeFile], GitCommandEvent) {
+        let res = (try? runGit(cwd: repoURL, args: ["status", "--porcelain=v1", "-z"]))
+            ?? ProcessRunResult(exitCode: -1, stdoutData: Data(), stderrData: Data(), durationMs: 0, event: GitCommandEvent(program: "git", argsRedacted: ["status"], cwd: repoURL.path, durationMs: 0, exitCode: -1, stdoutPreview: "", stderrPreview: ""))
+
+        let parsed = Self.parsePorcelainZ(data: res.stdoutData)
+        return (parsed.items, res.event)
+    }
+
+    private static func mapStatusChar(_ ch: Character) -> FileStatusKind {
         switch ch {
         case "A": return .added
         case "D": return .deleted
@@ -534,10 +596,25 @@ public final class GitProcessRunner: Sendable {
 
     // MARK: - Diffs & Commit Details
 
-    public func diffWorkingFile(repoURL: URL, filePath: String, staged: Bool, isUntracked: Bool) throws -> (FileDiff, GitCommandEvent) {
+    public func diffWorkingFile(repoURL: URL, filePath: String, staged: Bool, isUntracked: Bool, fullContext: Bool = false) throws -> (FileDiff, GitCommandEvent) {
         if isUntracked {
             let fullPath = repoURL.appendingPathComponent(filePath)
-            let data = (try? Data(contentsOf: fullPath)) ?? Data()
+            var isDir: ObjCBool = false
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: fullPath.path, isDirectory: &isDir) || isDir.boolValue {
+                let empty = FileDiff(path: filePath, oldPath: nil, isBinary: false, staged: false, additions: 0, deletions: 0, hunks: [], rawPatch: "")
+                let ev = GitCommandEvent(program: "fs", argsRedacted: ["read-untracked", filePath], cwd: repoURL.path, durationMs: 0, exitCode: 0, stdoutPreview: "Directory or missing", stderrPreview: "")
+                return (empty, ev)
+            }
+            let maxBytes = 512 * 1024
+            let fileSize = (try? fm.attributesOfItem(atPath: fullPath.path)[.size] as? NSNumber)?.intValue ?? 0
+            let data: Data
+            if fileSize > maxBytes, let handle = try? FileHandle(forReadingFrom: fullPath) {
+                defer { try? handle.close() }
+                data = handle.readData(ofLength: maxBytes)
+            } else {
+                data = (try? Data(contentsOf: fullPath)) ?? Data()
+            }
             let diff = DiffEngine.synthesizeUntrackedFileDiff(path: filePath, data: data)
             let ev = GitCommandEvent(
                 program: "fs",
@@ -545,17 +622,44 @@ public final class GitProcessRunner: Sendable {
                 cwd: repoURL.path,
                 durationMs: 1,
                 exitCode: 0,
-                stdoutPreview: "Synthesized \(diff.additions) lines",
+                stdoutPreview: fileSize > maxBytes ? "Synthesized preview (\(diff.additions) lines, truncated from \(fileSize) bytes)" : "Synthesized \(diff.additions) lines",
                 stderrPreview: ""
             )
             return (diff, ev)
         }
 
-        let args = staged
-            ? ["diff", "--cached", "--no-color", "--", filePath]
-            : ["diff", "--no-color", "--", filePath]
+        var args = ["diff"]
+        if staged { args.append("--cached") }
+        args.append("--no-color")
+        if fullContext { args.append("--unified=999999") }
+        args.append(contentsOf: ["--", filePath])
         let res = try runGit(cwd: repoURL, args: args)
-        let diff = DiffEngine.parseUnifiedDiff(path: filePath, rawDiff: res.stdout, staged: staged)
+        var diff = DiffEngine.parseUnifiedDiff(path: filePath, rawDiff: res.stdout, staged: staged)
+        if fullContext && diff.hunks.isEmpty && !diff.isBinary {
+            let fullPath = repoURL.appendingPathComponent(filePath)
+            let text: String? = staged
+                ? (try? runGit(cwd: repoURL, args: ["show", ":\(filePath)"]))?.stdout
+                : (try? String(contentsOf: fullPath, encoding: .utf8))
+            if let text {
+                let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                let trimmedLines = (rawLines.last == "" && rawLines.count > 1) ? Array(rawLines.dropLast()) : rawLines
+                let lines = trimmedLines.enumerated().map { idx, content in
+                    DiffLine(kind: .context, oldLineNo: idx + 1, newLineNo: idx + 1, content: content)
+                }
+                if !lines.isEmpty {
+                    let hunk = DiffHunk(
+                        index: 0,
+                        header: "@@ -1,\(lines.count) +1,\(lines.count) @@",
+                        oldStart: 1,
+                        oldLines: lines.count,
+                        newStart: 1,
+                        newLines: lines.count,
+                        lines: lines
+                    )
+                    diff = FileDiff(path: filePath, oldPath: diff.oldPath, isBinary: false, staged: staged, additions: 0, deletions: 0, hunks: [hunk], rawPatch: res.stdout)
+                }
+            }
+        }
         return (diff, res.event)
     }
 
@@ -1489,35 +1593,55 @@ public final class GitProcessRunner: Sendable {
     /// Lightweight live-activity probe for all worktrees of a repository.
     /// Reads real commit timestamps, git operation state (`logs/HEAD`, merge/rebase), and dirty file mtimes
     /// (ignoring bare `.git/index` / `.git/HEAD` stat noise) so gCosmos can dynamically highlight and follow
-    /// whichever worktree is actively being modified.
+    /// whichever worktree is actively being modified. Prunable/deleted worktrees are filtered out.
     public func probeWorktreesActivity(repoURL: URL) throws -> [WorktreeInfo] {
-        let (baseWts, _) = try listWorktrees(repoURL: repoURL)
         let fm = FileManager.default
+        guard fm.fileExists(atPath: repoURL.path) else { return [] }
+        let (baseWts, _) = try listWorktrees(repoURL: repoURL)
 
-        return try baseWts.prefix(20).map { wt in
+        return baseWts.prefix(20).compactMap { wt in
+            guard !wt.isPrunable, fm.fileExists(atPath: wt.path) else {
+                return nil
+            }
             let wtURL = URL(fileURLWithPath: wt.path)
-            var dirtyLines: [String] = []
-            if fm.fileExists(atPath: wt.path) {
-                let st = try runGit(cwd: wtURL, args: ["status", "--porcelain=v1", "--untracked-files=normal"], timeoutSeconds: 6)
-                guard st.succeeded else {
-                    throw GitCliError.commandFailed(command: "git status", exitCode: st.event.exitCode, stderr: st.stderr)
-                }
-                dirtyLines = st.stdout.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            var dirtyPaths: [String] = []
+            var dirtyCount = 0
+            if let st = try? runGit(cwd: wtURL, args: ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], timeoutSeconds: 12),
+               st.succeeded
+            {
+                let parsed = Self.parsePorcelainZ(data: st.stdoutData)
+                dirtyPaths = parsed.paths
+                dirtyCount = parsed.paths.count
+            } else if !fm.fileExists(atPath: wt.path) {
+                return nil
             }
 
             var headCommitEp: Int64?
-            if !wt.headOid.isEmpty,
-               let logRes = try? runGit(cwd: wtURL, args: ["log", "-1", "--format=%ct", wt.headOid], timeoutSeconds: 3),
-               logRes.succeeded,
-               let ep = Int64(logRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
-            {
-                headCommitEp = ep
+            if !wt.headOid.isEmpty {
+                commitEpochLock.lock()
+                let cachedEp = commitEpochCache[wt.headOid]
+                commitEpochLock.unlock()
+
+                if let cachedEp {
+                    headCommitEp = cachedEp
+                } else if let logRes = try? runGit(cwd: wtURL, args: ["log", "-1", "--format=%ct", wt.headOid], timeoutSeconds: 3),
+                          logRes.succeeded,
+                          let ep = Int64(logRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
+                {
+                    headCommitEp = ep
+                    commitEpochLock.lock()
+                    if commitEpochCache.count > 2048 {
+                        commitEpochCache.removeAll(keepingCapacity: true)
+                    }
+                    commitEpochCache[wt.headOid] = ep
+                    commitEpochLock.unlock()
+                }
             }
 
             let newestEpoch = Self.computeWorktreeActivityEpoch(
                 worktreeURL: wtURL,
                 gitDirURL: fastResolveGitDir(worktreeURL: wtURL),
-                porcelainLines: dirtyLines,
+                dirtyPaths: dirtyPaths,
                 headCommitEpoch: headCommitEp
             )
 
@@ -1528,7 +1652,7 @@ public final class GitProcessRunner: Sendable {
                 isMain: wt.isMain,
                 isDetached: wt.isDetached,
                 isPrunable: wt.isPrunable,
-                dirtyCount: dirtyLines.count,
+                dirtyCount: dirtyCount,
                 lastActivityEpoch: newestEpoch
             )
         }
@@ -1537,7 +1661,7 @@ public final class GitProcessRunner: Sendable {
     private static func computeWorktreeActivityEpoch(
         worktreeURL: URL,
         gitDirURL: URL?,
-        porcelainLines: [String],
+        dirtyPaths: [String],
         headCommitEpoch: Int64?
     ) -> Int64 {
         let fm = FileManager.default
@@ -1556,16 +1680,26 @@ public final class GitProcessRunner: Sendable {
             }
         }
 
-        // Check actual modification times of dirty working-tree files so uncommitted live edits register accurately.
-        for line in porcelainLines.prefix(25) where line.count >= 4 {
-            let rawPath = String(line.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            let relPath = rawPath.components(separatedBy: " -> ").last ?? rawPath
-            let fileURL = worktreeURL.appendingPathComponent(relPath)
+        // Check actual modification times of dirty working-tree files so uncommitted live edits register accurately
+        // even when many files (>25) are modified.
+        for relPath in dirtyPaths.prefix(500) {
+            let cleanRel = relPath.hasSuffix("/") ? String(relPath.dropLast()) : relPath
+            let fileURL = worktreeURL.appendingPathComponent(cleanRel)
             if let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
                let mod = attrs[.modificationDate] as? Date
             {
                 let ep = Int64(mod.timeIntervalSince1970)
                 if ep > newest { newest = ep }
+            }
+            if relPath.hasSuffix("/"),
+               let children = try? fm.contentsOfDirectory(at: fileURL, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
+            {
+                for child in children.prefix(20) {
+                    if let mod = (try? child.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate {
+                        let ep = Int64(mod.timeIntervalSince1970)
+                        if ep > newest { newest = ep }
+                    }
+                }
             }
         }
 

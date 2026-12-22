@@ -81,6 +81,7 @@ struct ProjectTabBarView: View {
                     }
                     .buttonStyle(.plain)
                     .fixedSize(horizontal: true, vertical: false)
+                    .help("Switch to main repository checkout (\(root))")
 
                     // 2. Active Worktree or PR Context Chip (only when viewing one)
                     if let wt = activeWt {
@@ -197,6 +198,7 @@ struct ProjectTabBarView: View {
                             }
                             addingWt.toggle()
                         }
+                        .help("Create a new linked worktree")
 
                         CosmosIconButton(
                             icon: "paintpalette",

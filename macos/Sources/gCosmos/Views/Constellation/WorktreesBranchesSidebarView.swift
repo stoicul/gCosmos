@@ -101,12 +101,16 @@ struct WorktreesBranchesSidebarView: View {
                     BadgePill(text: "\(liveCount) LIVE", color: Color(hex: "#34D399"))
                 } else if let hottest = store.pickMostActiveWorktree(from: allWorktrees),
                           let actDate = store.effectiveActivityDate(for: hottest) {
-                    Text(store.elapsedString(from: actDate, now: store.liveClockNow, includeAgo: true))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundColor(appearance.textMutedColor)
+                    LiveElapsedText(
+                        date: actDate,
+                        ticker: store.clockTicker,
+                        includeAgo: true,
+                        color: appearance.textMutedColor
+                    )
                 }
             }
             .contentShape(Rectangle())
+            .help(worktreesExpanded ? "Collapse worktrees list" : "Expand worktrees list")
             .onTapGesture { worktreesExpanded.toggle() }
 
             if worktreesExpanded || !qFilter.isEmpty {
@@ -154,9 +158,11 @@ struct WorktreesBranchesSidebarView: View {
                 BadgePill(text: "LIVE", color: Color(hex: "#34D399"))
             } else {
                 if let wtDate = store.effectiveActivityDate(for: wt) {
-                    Text(store.elapsedString(from: wtDate, now: store.liveClockNow))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundColor(appearance.textMutedColor)
+                    LiveElapsedText(
+                        date: wtDate,
+                        ticker: store.clockTicker,
+                        color: appearance.textMutedColor
+                    )
                 }
                 if wt.isMain {
                     BadgePill(text: "MAIN", color: appearance.accentColor)
@@ -299,13 +305,17 @@ struct WorktreesBranchesSidebarView: View {
             if isLive {
                 BadgePill(text: "LIVE", color: Color(hex: "#34D399"))
             } else if let wt = linkedWt, let wtDate = store.effectiveActivityDate(for: wt) {
-                Text(store.elapsedString(from: wtDate, now: store.liveClockNow))
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundColor(appearance.textMutedColor)
+                LiveElapsedText(
+                    date: wtDate,
+                    ticker: store.clockTicker,
+                    color: appearance.textMutedColor
+                )
             } else if branch.lastCommitEpoch > 0 {
-                Text(store.elapsedString(from: Date(timeIntervalSince1970: TimeInterval(branch.lastCommitEpoch)), now: store.liveClockNow))
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundColor(appearance.textMutedColor)
+                LiveElapsedText(
+                    date: Date(timeIntervalSince1970: TimeInterval(branch.lastCommitEpoch)),
+                    ticker: store.clockTicker,
+                    color: appearance.textMutedColor
+                )
             }
             if branch.isHead {
                 BadgePill(text: "HEAD", color: appearance.accentColor)

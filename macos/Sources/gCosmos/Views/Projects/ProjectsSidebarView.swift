@@ -11,6 +11,14 @@ struct ProjectsSidebarView: View {
     @State private var inactiveCollapsed = true
     @State private var palettePopoverRepo: RepoSummary?
 
+    private func isVisibleInLive(_ repo: RepoSummary) -> Bool {
+        if store.isRepoActiveInLive(repo) { return true }
+        if let active = store.activeProjectRoot {
+            return ThemeCatalog.normalizeProjectKey(active) == ThemeCatalog.normalizeProjectKey(repo.rootPath)
+        }
+        return false
+    }
+
     private func matchesFilter(_ repo: RepoSummary, folder: WorkspaceFolder) -> Bool {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return true }
@@ -25,7 +33,7 @@ struct ProjectsSidebarView: View {
         let matching = list.filter { matchesFilter($0, folder: folder) }
         let base: [RepoSummary]
         if hideInactiveInLive {
-            base = matching.filter { store.isRepoActiveInLive($0) }
+            base = matching.filter { isVisibleInLive($0) }
         } else {
             base = matching.filter { !store.isRepoInactive20d($0) }
         }
@@ -195,7 +203,7 @@ struct ProjectsSidebarView: View {
                 Image(systemName: "folder.badge.gearshape")
                     .font(.system(size: 12))
                     .foregroundColor(appearance.accentColor)
-                    .help("Workspace Spaces & Repositories")
+                    .help("Configured workspace folders (Spaces) scanned for Git repositories")
                 Text("SPACES (\(store.workspaceRepos.count))")
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.8)
@@ -270,7 +278,7 @@ struct ProjectsSidebarView: View {
 
             if store.activeView == .live {
                 let totalCount = store.workspaceRepos.count
-                let activeCount = store.workspaceRepos.filter { store.isRepoActiveInLive($0) }.count
+                let activeCount = store.workspaceRepos.filter { isVisibleInLive($0) }.count
                 let hiddenCount = max(0, totalCount - activeCount)
                 HStack(spacing: 6) {
                     Text(store.showOlderInLive ? "All repos (\(totalCount))" : "Active ≤ 2d (\(activeCount))")
@@ -350,7 +358,9 @@ struct ProjectsSidebarView: View {
                             .onTapGesture {
                                 store.toggleWorkspaceFolderCollapsed(id: folder.id)
                             }
-                            .help("\(folder.path) (depth \(folder.maxDepth))\(inactiveCountInFolder > 0 ? "\n\(activeCountInFolder) active · \(inactiveCountInFolder) in Inactive (>\(ObservatoryStore.inactiveCutoffDays)d)" : "")")
+                            .help(isSpaceLive
+                                ? "\(folder.path) (depth \(folder.maxDepth)) · Live activity detected — click to \(folder.isCollapsed ? "expand" : "collapse")\(inactiveCountInFolder > 0 ? "\n\(activeCountInFolder) active · \(inactiveCountInFolder) in Inactive (>\(ObservatoryStore.inactiveCutoffDays)d)" : "")"
+                                : "\(folder.path) (depth \(folder.maxDepth)) · Click to \(folder.isCollapsed ? "expand" : "collapse")\(inactiveCountInFolder > 0 ? "\n\(activeCountInFolder) active · \(inactiveCountInFolder) in Inactive (>\(ObservatoryStore.inactiveCutoffDays)d)" : "")")
                             .contextMenu {
                                 Button("Rescan Spaces") {
                                     Task { await store.rescanWorkspace() }
@@ -485,16 +495,19 @@ struct ProjectsSidebarView: View {
                 Spacer()
                 if isLiveRepo {
                     BadgePill(text: "LIVE", color: Color(hex: "#34D399"))
-                        .help("Active within the last 3 minutes")
+                        .help("Recent edits or commits within the last 3 minutes")
                 } else if let actDate = store.effectiveProjectActivityDate(repo) {
-                    Text(store.elapsedString(from: actDate, now: store.liveClockNow))
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundColor(appearance.textMutedColor)
-                        .help("Last activity: \(actDate.formatted(date: .abbreviated, time: .shortened))")
+                    LiveElapsedText(
+                        date: actDate,
+                        ticker: store.clockTicker,
+                        font: .system(size: 9.5, weight: .medium, design: .monospaced),
+                        color: appearance.textMutedColor
+                    )
+                    .help("Last activity: \(actDate.formatted(date: .abbreviated, time: .shortened))")
                 }
                 if dirty > 0 {
                     BadgePill(text: "\(dirty)", color: Color(hex: "#FB923C"))
-                        .help("\(dirty) uncommitted changes")
+                        .help("\(dirty) uncommitted file change(s)")
                 }
                 Button {
                     palettePopoverRepo = repo

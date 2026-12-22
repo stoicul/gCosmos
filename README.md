@@ -7,7 +7,7 @@ Part of the **Cosmos Suite** alongside [`LocalCosmos`](../LocalCosmos) (ports & 
 ## 💻 Platforms (Option A: Dual-Native + Shared Rust Core)
 
 - **[Windows](./windows)** *(Verified & Active)*: Tauri 2 (WebView2 + System Tray) + React 18 + TypeScript + Zustand backed by a modular, platform-neutral Rust core (`gix` pure-Rust reads + safe arg-array `git` CLI mutations).
-- **[macOS](./macos)** *(SwiftUI Companion + UniFFI-Ready)*: Native Swift 5.9+ / SwiftUI / AppKit (`NSVisualEffectView`, Menu Bar Extra, `macOS 13+`) with zero external SPM dependencies.
+- **[macOS](./macos)** *(SwiftUI Companion + UniFFI-Ready)*: Native Swift 5.9+ / SwiftUI / AppKit (`NSVisualEffectView`, `macOS 13+`) with zero external SPM dependencies.
 
 ---
 

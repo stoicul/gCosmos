@@ -232,6 +232,7 @@ struct StagingWorkbenchView: View {
                                             .foregroundColor(Color(hex: "#FBBF24"))
                                     }
                                     .buttonStyle(.plain)
+                                    .help("Unstage file")
                                 }
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 5)
@@ -339,6 +340,7 @@ struct StagingWorkbenchView: View {
                                 if isQuarantine {
                                     Image(systemName: "shield.lefthalf.filled")
                                         .foregroundColor(Color(hex: lane.color))
+                                        .help("Quarantine lane — files here are excluded from Stage All Safe")
                                 } else {
                                     Circle()
                                         .fill(Color(hex: lane.color))
@@ -365,6 +367,7 @@ struct StagingWorkbenchView: View {
                                             .foregroundColor(Color(hex: "#F43F5E"))
                                     }
                                     .buttonStyle(.plain)
+                                    .help("Delete staging bucket")
                                 }
                             }
 

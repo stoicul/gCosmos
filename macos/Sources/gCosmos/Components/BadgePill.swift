@@ -42,6 +42,32 @@ struct SectionHeaderLabel: View {
     }
 }
 
+@MainActor
+final class LiveClockTicker: ObservableObject {
+    @Published var now = Date()
+}
+
+struct LiveElapsedText: View {
+    let date: Date
+    @ObservedObject var ticker: LiveClockTicker
+    var includeAgo: Bool = false
+    var font: Font = .system(size: 9.5, design: .monospaced)
+    var color: Color
+
+    var body: some View {
+        let diff = max(0, Int(ticker.now.timeIntervalSince(date)))
+        let core: String = {
+            if diff < 60 { return "\(diff)s" }
+            if diff < 3600 { return "\(diff / 60)m" }
+            if diff < 86400 { return "\(diff / 3600)h" }
+            return "\(diff / 86400)d"
+        }()
+        Text(includeAgo ? "\(core) ago" : core)
+            .font(font)
+            .foregroundColor(color)
+    }
+}
+
 struct CosmosCard<Content: View>: View {
     let appearance: EffectiveAppearance
     var borderColor: Color? = nil

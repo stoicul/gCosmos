@@ -34,6 +34,7 @@ struct DiffViewerView: View {
                         selection: $mode,
                         appearance: appearance
                     )
+                    .help("Switch between Unified and Side-by-Side Split diff views")
 
                     CosmosButton(
                         title: zenDiff ? "Restore" : "Zen",
@@ -67,15 +68,25 @@ struct DiffViewerView: View {
                         .foregroundColor(appearance.textMutedColor)
                     Spacer()
                 } else {
-                    ScrollView([.vertical, .horizontal]) {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(diff.hunks) { hunk in
-                                hunkView(diff: diff, hunk: hunk)
+                    GeometryReader { geo in
+                        let minContentWidth = max(320.0, geo.size.width - 20.0)
+                        let splitColWidth = max(320.0, (minContentWidth - 1.0) / 2.0)
+                        ScrollView([.vertical, .horizontal]) {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                ForEach(diff.hunks) { hunk in
+                                    hunkView(
+                                        diff: diff,
+                                        hunk: hunk,
+                                        minWidth: minContentWidth,
+                                        splitColWidth: splitColWidth
+                                    )
+                                }
                             }
+                            .frame(minWidth: minContentWidth, alignment: .leading)
+                            .padding(10)
                         }
-                        .padding(10)
+                        .background(appearance.obsidianColor)
                     }
-                    .background(appearance.obsidianColor)
                 }
             } else {
                 Spacer()
@@ -92,7 +103,7 @@ struct DiffViewerView: View {
     }
 
     @ViewBuilder
-    private func hunkView(diff: FileDiff, hunk: DiffHunk) -> some View {
+    private func hunkView(diff: FileDiff, hunk: DiffHunk, minWidth: CGFloat, splitColWidth: CGFloat) -> some View {
         let selected = selectedByHunk[hunk.index] ?? []
         let actionWord = diff.staged ? "Unstage" : "Stage"
 
@@ -123,31 +134,38 @@ struct DiffViewerView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(appearance.elevatedColor)
 
             if mode == .unified {
-                ForEach(Array(hunk.lines.enumerated()), id: \.offset) { idx, line in
-                    let selectable = canStage && line.kind != .context
-                    let checked = selected.contains(idx)
-                    unifiedLineRow(line: line, selectable: selectable, checked: checked)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if selectable {
-                                toggleLine(hunkIndex: hunk.index, lineIndex: idx)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(hunk.lines.enumerated()), id: \.offset) { idx, line in
+                        let selectable = canStage && line.kind != .context
+                        let checked = selected.contains(idx)
+                        unifiedLineRow(line: line, selectable: selectable, checked: checked)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if selectable {
+                                    toggleLine(hunkIndex: hunk.index, lineIndex: idx)
+                                }
                             }
-                        }
+                    }
                 }
             } else {
                 let pairs = buildSplitPairs(hunk: hunk)
-                ForEach(Array(pairs.enumerated()), id: \.offset) { _, pair in
-                    HStack(spacing: 0) {
-                        splitCell(item: pair.left, isLeft: true, hunkIndex: hunk.index, selected: selected)
-                        Rectangle().fill(appearance.borderSubtleColor).frame(width: 1)
-                        splitCell(item: pair.right, isLeft: false, hunkIndex: hunk.index, selected: selected)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(pairs.enumerated()), id: \.offset) { _, pair in
+                        HStack(spacing: 0) {
+                            splitCell(item: pair.left, isLeft: true, hunkIndex: hunk.index, selected: selected, colWidth: splitColWidth)
+                            Rectangle().fill(appearance.borderSubtleColor).frame(width: 1)
+                            splitCell(item: pair.right, isLeft: false, hunkIndex: hunk.index, selected: selected, colWidth: splitColWidth)
+                        }
                     }
                 }
             }
         }
+        .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(appearance.borderSubtleColor, lineWidth: 1))
     }
@@ -180,16 +198,18 @@ struct DiffViewerView: View {
                 .frame(width: 12)
             Text(attr)
                 .font(.system(size: monoFontSize, design: .monospaced))
+                .fixedSize(horizontal: true, vertical: false)
                 .textSelection(.enabled)
             Spacer(minLength: 20)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 1.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(lineBackground(kind: line.kind, selected: checked))
     }
 
     @ViewBuilder
-    private func splitCell(item: (line: DiffLine, index: Int)?, isLeft: Bool, hunkIndex: Int, selected: Set<Int>) -> some View {
+    private func splitCell(item: (line: DiffLine, index: Int)?, isLeft: Bool, hunkIndex: Int, selected: Set<Int>, colWidth: CGFloat) -> some View {
         if let item {
             let clean = item.line.content.hasSuffix("\r") ? String(item.line.content.dropLast()) : item.line.content
             let checked = selected.contains(item.index)
@@ -208,12 +228,13 @@ struct DiffViewerView: View {
                     .frame(width: 32, alignment: .trailing)
                 Text(attr)
                     .font(.system(size: monoFontSize, design: .monospaced))
+                    .fixedSize(horizontal: true, vertical: false)
                     .textSelection(.enabled)
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
-            .frame(minWidth: 320, maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: colWidth, maxWidth: .infinity, alignment: .leading)
             .background(lineBackground(kind: item.line.kind, selected: checked))
             .contentShape(Rectangle())
             .onTapGesture {
@@ -223,7 +244,7 @@ struct DiffViewerView: View {
             }
         } else {
             Color.clear
-                .frame(minWidth: 320, maxWidth: .infinity, minHeight: 18)
+                .frame(minWidth: colWidth, maxWidth: .infinity, minHeight: 18)
                 .background(appearance.panelColor.opacity(0.3))
         }
     }
@@ -656,6 +677,10 @@ struct FullFileDiffSheetView: View {
             }
         }
 
+        let solidObsidian = appearance.theme.bgObsidian.color(alpha: 1.0)
+        let solidPanel = appearance.theme.bgPanel.color(alpha: 1.0)
+        let solidElevated = appearance.theme.bgElevated.color(alpha: 1.0)
+
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 8) {
@@ -669,6 +694,8 @@ struct FullFileDiffSheetView: View {
                     .truncationMode(.middle)
                 if let oid = store.fullFileModalCommitOid {
                     BadgePill(text: String(oid.prefix(7)), color: appearance.secondaryAccentColor)
+                } else if let diff = store.fullFileModalDiff {
+                    BadgePill(text: diff.staged ? "Staged" : "Working Tree", color: appearance.secondaryAccentColor)
                 }
                 if let diff = store.fullFileModalDiff {
                     BadgePill(text: "+\(diff.additions)", color: Color(hex: "#34D399"))
@@ -683,7 +710,7 @@ struct FullFileDiffSheetView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(appearance.panelColor)
+            .background(solidPanel)
             .overlay(alignment: .bottom) {
                 Rectangle().fill(appearance.borderSubtleColor).frame(height: 1)
             }
@@ -702,154 +729,15 @@ struct FullFileDiffSheetView: View {
                 Spacer()
             } else if let diff = store.fullFileModalDiff {
                 ScrollViewReader { proxy in
-                    // Code-Editor Toolbar: Search + Change Navigation + Collapse/Expand + Unified/Split
-                    VStack(spacing: 6) {
-                        HStack(spacing: 8) {
-                            // Search Field
-                            HStack(spacing: 6) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(appearance.textMutedColor)
-                                TextField("Find in file (⌘F)...", text: $searchText)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundColor(appearance.textPrimaryColor)
-                                    .focused($searchFieldFocused)
-                                    .onSubmit {
-                                        guard !searchMatchRows.isEmpty else { return }
-                                        let next = (activeMatchIndex + 1) % searchMatchRows.count
-                                        activeMatchIndex = next
-                                        revealAndScroll(searchMatchRows[next], proxy)
-                                    }
-                                if !searchText.isEmpty {
-                                    Text(
-                                        searchMatchRows.isEmpty
-                                            ? "0"
-                                            : "\(min(activeMatchIndex + 1, searchMatchRows.count))/\(searchMatchRows.count)"
-                                    )
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundColor(searchMatchRows.isEmpty ? Color(hex: "#F43F5E") : appearance.accentColor)
-
-                                    Button {
-                                        searchText = ""
-                                        activeMatchIndex = 0
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 11))
-                                            .foregroundColor(appearance.textMutedColor)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .frame(width: 240)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(appearance.obsidianColor))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(searchFieldFocused ? appearance.accentColor.opacity(0.75) : appearance.borderSubtleColor, lineWidth: 1)
-                            )
-
-                            if !searchMatchRows.isEmpty {
-                                CosmosIconButton(
-                                    icon: "chevron.up",
-                                    appearance: appearance,
-                                    size: 24,
-                                    helpText: "Previous Match"
-                                ) {
-                                    let next = (activeMatchIndex - 1 + searchMatchRows.count) % searchMatchRows.count
-                                    activeMatchIndex = next
-                                    revealAndScroll(searchMatchRows[next], proxy)
-                                }
-                                CosmosIconButton(
-                                    icon: "chevron.down",
-                                    appearance: appearance,
-                                    size: 24,
-                                    helpText: "Next Match"
-                                ) {
-                                    let next = (activeMatchIndex + 1) % searchMatchRows.count
-                                    activeMatchIndex = next
-                                    revealAndScroll(searchMatchRows[next], proxy)
-                                }
-                            }
-
-                            Rectangle().fill(appearance.borderSubtleColor).frame(width: 1, height: 18)
-
-                            // Change Hunk Jumps
-                            if !changeAnchors.isEmpty {
-                                Text("\(min(currentChangeIdx + 1, changeAnchors.count))/\(changeAnchors.count) edits")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(appearance.textSecondaryColor)
-
-                                CosmosButton(title: "Prev", icon: "arrow.up", appearance: appearance, compact: true) {
-                                    let next = (currentChangeIdx - 1 + changeAnchors.count) % changeAnchors.count
-                                    currentChangeIdx = next
-                                    revealAndScroll(changeAnchors[next], proxy)
-                                }
-                                CosmosButton(title: "Next", icon: "arrow.down", appearance: appearance, compact: true) {
-                                    let next = (currentChangeIdx + 1) % changeAnchors.count
-                                    currentChangeIdx = next
-                                    revealAndScroll(changeAnchors[next], proxy)
-                                }
-                            }
-
-                            Spacer(minLength: 4)
-
-                            // Hide Unchanged toggle (VS Code style)
-                            CosmosButton(
-                                title: hideUnchanged ? "Show Full File" : "Hide Unchanged",
-                                icon: hideUnchanged ? "eye" : "rectangle.compress.vertical",
-                                appearance: appearance,
-                                active: hideUnchanged,
-                                compact: true
-                            ) {
-                                hideUnchanged.toggle()
-                                expandedUnchangedIds.removeAll()
-                            }
-                            .help("Collapse long unchanged sections around edits")
-
-                            // Fold / Unfold code blocks
-                            if !foldRegions.isEmpty {
-                                let allCollapsed = !collapsedBlockStarts.isEmpty
-                                CosmosButton(
-                                    title: allCollapsed ? "Expand Blocks" : "Fold Blocks",
-                                    icon: allCollapsed ? "chevron.down.square" : "chevron.right.square",
-                                    appearance: appearance,
-                                    compact: true
-                                ) {
-                                    if allCollapsed {
-                                        collapsedBlockStarts.removeAll()
-                                    } else {
-                                        // Fold blocks that do NOT contain changes first; if all have changes, fold all
-                                        let safeStarts = foldRegions.compactMap { start, end -> Int? in
-                                            let hasChange = ((start + 1)...end).contains { $0 < totalRawCount && isChangedRow($0) }
-                                            return hasChange ? nil : start
-                                        }
-                                        collapsedBlockStarts = Set(safeStarts.isEmpty ? Array(foldRegions.keys) : safeStarts)
-                                    }
-                                }
-                                .help("Fold unchanged code blocks (or expand all folded blocks)")
-                            }
-
-                            CosmosSegmentedPicker(
-                                options: [(DiffViewMode.unified, "Unified"), (DiffViewMode.split, "Split")],
-                                selection: $viewMode,
-                                appearance: appearance
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(appearance.elevatedColor.opacity(0.7))
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(appearance.borderSubtleColor).frame(height: 1)
-                    }
-                    // Hidden Cmd+F shortcut button
-                    .background(
-                        Button("") { searchFieldFocused = true }
-                            .keyboardShortcut("f", modifiers: .command)
-                            .opacity(0)
-                            .frame(width: 0, height: 0)
+                    VStack(spacing: 0) {
+                    fullFileToolbar(
+                        solidElevated: solidElevated,
+                        searchMatchRows: searchMatchRows,
+                        changeAnchors: changeAnchors,
+                        foldRegions: foldRegions,
+                        totalRawCount: totalRawCount,
+                        isChangedRow: isChangedRow,
+                        onReveal: { revealAndScroll($0, proxy) }
                     )
 
                     if diff.isBinary {
@@ -889,74 +777,28 @@ struct FullFileDiffSheetView: View {
                         }
 
                         GeometryReader { geo in
-                            let splitColWidth = max(440, (geo.size.width - 16) / 2)
+                            let minContentWidth = max(320.0, geo.size.width - 14.0)
+                            let splitColWidth = max(440.0, (geo.size.width - 15.0) / 2.0)
                             HStack(spacing: 0) {
                                 ScrollView([.vertical, .horizontal]) {
                                     LazyVStack(alignment: .leading, spacing: 0) {
                                         ForEach(built.items) { item in
-                                            switch item {
-                                            case .unchangedFold(let foldId, _, _, let startLine, let endLine, let count):
-                                                unchangedFoldBar(
-                                                    foldId: foldId,
-                                                    startLine: startLine,
-                                                    endLine: endLine,
-                                                    count: count
-                                                )
-                                                .id(foldId)
-
-                                            case .unifiedRow(let rawIdx, let line):
-                                                let foldEnd = foldRegions[rawIdx]
-                                                let isFolded = collapsedBlockStarts.contains(rawIdx)
-                                                let foldedHasChanges = isFolded && foldEnd.map { end in
-                                                    ((rawIdx + 1)...min(end, totalRawCount - 1)).contains { isChangedRow($0) }
-                                                } ?? false
-                                                fullUnifiedRow(
-                                                    rawIdx: rawIdx,
-                                                    line: line,
-                                                    foldEnd: foldEnd,
-                                                    isFolded: isFolded,
-                                                    foldedHasChanges: foldedHasChanges,
-                                                    isActiveMatch: activeSearchRawIndex == rawIdx
-                                                )
-                                                .id("u-\(rawIdx)")
-
-                                            case .splitRow(let rawIdx, let left, let right):
-                                                let foldEnd = foldRegions[rawIdx]
-                                                let isFolded = collapsedBlockStarts.contains(rawIdx)
-                                                let foldedHasChanges = isFolded && foldEnd.map { end in
-                                                    ((rawIdx + 1)...min(end, totalRawCount - 1)).contains { isChangedRow($0) }
-                                                } ?? false
-                                                HStack(spacing: 0) {
-                                                    fullSplitCell(
-                                                        rawIdx: rawIdx,
-                                                        line: left,
-                                                        isLeft: true,
-                                                        colWidth: splitColWidth,
-                                                        foldEnd: nil,
-                                                        isFolded: false,
-                                                        foldedHasChanges: false,
-                                                        isActiveMatch: activeSearchRawIndex == rawIdx
-                                                    )
-                                                    Rectangle().fill(appearance.borderSubtleColor).frame(width: 1)
-                                                    fullSplitCell(
-                                                        rawIdx: rawIdx,
-                                                        line: right,
-                                                        isLeft: false,
-                                                        colWidth: splitColWidth,
-                                                        foldEnd: foldEnd,
-                                                        isFolded: isFolded,
-                                                        foldedHasChanges: foldedHasChanges,
-                                                        isActiveMatch: activeSearchRawIndex == rawIdx
-                                                    )
-                                                }
-                                                .id("s-\(rawIdx)")
-                                            }
+                                            fullFileRowView(
+                                                item: item,
+                                                minContentWidth: minContentWidth,
+                                                splitColWidth: splitColWidth,
+                                                totalRawCount: totalRawCount,
+                                                foldRegions: foldRegions,
+                                                activeSearchRawIndex: activeSearchRawIndex,
+                                                isChangedRow: isChangedRow
+                                            )
                                         }
                                     }
+                                    .frame(minWidth: minContentWidth, alignment: .leading)
                                     .id("content-\(viewMode.rawValue)")
                                     .padding(.vertical, 6)
                                 }
-                                .background(appearance.obsidianColor)
+                                .background(solidObsidian)
 
                                 // Right-edge code-editor overview ruler (ticks for edits & search hits)
                                 overviewRuler(
@@ -974,6 +816,7 @@ struct FullFileDiffSheetView: View {
                                         revealAndScroll(rawIdx, proxy)
                                     }
                                 )
+                                .help("Overview ruler — click or drag to jump to edits or search matches")
                             }
                         }
                         .onAppear {
@@ -990,11 +833,12 @@ struct FullFileDiffSheetView: View {
                             }
                         }
                     }
+                    }
                 }
             }
         }
         .frame(minWidth: 980, idealWidth: 1140, minHeight: 650, idealHeight: 780)
-        .background(appearance.obsidianColor)
+        .background(solidObsidian)
         .preferredColorScheme(appearance.theme.isLight ? .light : .dark)
         .onAppear {
             viewMode = store.diffViewMode
@@ -1019,6 +863,239 @@ struct FullFileDiffSheetView: View {
             activeMatchIndex = 0
             collapsedBlockStarts.removeAll()
             expandedUnchangedIds.removeAll()
+        }
+    }
+
+    @ViewBuilder
+    private func fullFileToolbar(
+        solidElevated: Color,
+        searchMatchRows: [Int],
+        changeAnchors: [Int],
+        foldRegions: [Int: Int],
+        totalRawCount: Int,
+        isChangedRow: @escaping (Int) -> Bool,
+        onReveal: @escaping (Int) -> Void
+    ) -> some View {
+        let reveal = onReveal
+
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundColor(appearance.textMutedColor)
+                    TextField("Find in file (⌘F)...", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(appearance.textPrimaryColor)
+                        .focused($searchFieldFocused)
+                        .onSubmit {
+                            guard !searchMatchRows.isEmpty else { return }
+                            let next = (activeMatchIndex + 1) % searchMatchRows.count
+                            activeMatchIndex = next
+                            reveal(searchMatchRows[next])
+                        }
+                    if !searchText.isEmpty {
+                        Text(
+                            searchMatchRows.isEmpty
+                                ? "0"
+                                : "\(min(activeMatchIndex + 1, searchMatchRows.count))/\(searchMatchRows.count)"
+                        )
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(searchMatchRows.isEmpty ? Color(hex: "#F43F5E") : appearance.accentColor)
+
+                        Button {
+                            searchText = ""
+                            activeMatchIndex = 0
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundColor(appearance.textMutedColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear search filter")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(width: 240)
+                .background(RoundedRectangle(cornerRadius: 6).fill(appearance.obsidianColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(searchFieldFocused ? appearance.accentColor.opacity(0.75) : appearance.borderSubtleColor, lineWidth: 1)
+                )
+
+                if !searchMatchRows.isEmpty {
+                    CosmosIconButton(
+                        icon: "chevron.up",
+                        appearance: appearance,
+                        size: 24,
+                        helpText: "Previous Match"
+                    ) {
+                        let next = (activeMatchIndex - 1 + searchMatchRows.count) % searchMatchRows.count
+                        activeMatchIndex = next
+                        reveal(searchMatchRows[next])
+                    }
+                    CosmosIconButton(
+                        icon: "chevron.down",
+                        appearance: appearance,
+                        size: 24,
+                        helpText: "Next Match"
+                    ) {
+                        let next = (activeMatchIndex + 1) % searchMatchRows.count
+                        activeMatchIndex = next
+                        reveal(searchMatchRows[next])
+                    }
+                }
+
+                Rectangle().fill(appearance.borderSubtleColor).frame(width: 1, height: 18)
+
+                if !changeAnchors.isEmpty {
+                    let displayEdit = min(currentChangeIdx + 1, changeAnchors.count)
+                    Text("\(displayEdit)/\(changeAnchors.count) edits")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(appearance.textSecondaryColor)
+
+                    CosmosButton(title: "Prev", icon: "arrow.up", appearance: appearance, compact: true) {
+                        let next = (currentChangeIdx - 1 + changeAnchors.count) % changeAnchors.count
+                        currentChangeIdx = next
+                        reveal(changeAnchors[next])
+                    }
+                    .help("Jump to previous edit")
+                    CosmosButton(title: "Next", icon: "arrow.down", appearance: appearance, compact: true) {
+                        let next = (currentChangeIdx + 1) % changeAnchors.count
+                        currentChangeIdx = next
+                        reveal(changeAnchors[next])
+                    }
+                    .help("Jump to next edit")
+                }
+
+                Spacer(minLength: 4)
+
+                CosmosButton(
+                    title: hideUnchanged ? "Show Full File" : "Hide Unchanged",
+                    icon: hideUnchanged ? "eye" : "rectangle.compress.vertical",
+                    appearance: appearance,
+                    active: hideUnchanged,
+                    compact: true
+                ) {
+                    hideUnchanged.toggle()
+                    expandedUnchangedIds.removeAll()
+                }
+                .help("Collapse long unchanged sections around edits")
+
+                if !foldRegions.isEmpty {
+                    let allCollapsed = !collapsedBlockStarts.isEmpty
+                    CosmosButton(
+                        title: allCollapsed ? "Expand Blocks" : "Fold Blocks",
+                        icon: allCollapsed ? "chevron.down.square" : "chevron.right.square",
+                        appearance: appearance,
+                        compact: true
+                    ) {
+                        if allCollapsed {
+                            collapsedBlockStarts.removeAll()
+                        } else {
+                            let safeStarts = foldRegions.compactMap { start, end -> Int? in
+                                let hasChange = ((start + 1)...end).contains { $0 < totalRawCount && isChangedRow($0) }
+                                return hasChange ? nil : start
+                            }
+                            collapsedBlockStarts = Set(safeStarts.isEmpty ? Array(foldRegions.keys) : safeStarts)
+                        }
+                    }
+                    .help("Fold unchanged code blocks (or expand all folded blocks)")
+                }
+
+                CosmosSegmentedPicker(
+                    options: [(DiffViewMode.unified, "Unified"), (DiffViewMode.split, "Split")],
+                    selection: $viewMode,
+                    appearance: appearance
+                )
+                .help("Switch between Unified and Side-by-Side Split diff views")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(solidElevated)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(appearance.borderSubtleColor).frame(height: 1)
+        }
+        .background(
+            Button("") { searchFieldFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .opacity(0)
+                .frame(width: 0, height: 0)
+        )
+    }
+
+    @ViewBuilder
+    private func fullFileRowView(
+        item: FullFileDisplayItem,
+        minContentWidth: CGFloat,
+        splitColWidth: CGFloat,
+        totalRawCount: Int,
+        foldRegions: [Int: Int],
+        activeSearchRawIndex: Int?,
+        isChangedRow: (Int) -> Bool
+    ) -> some View {
+        switch item {
+        case .unchangedFold(let foldId, _, _, let startLine, let endLine, let count):
+            unchangedFoldBar(
+                foldId: foldId,
+                startLine: startLine,
+                endLine: endLine,
+                count: count
+            )
+            .frame(minWidth: minContentWidth, maxWidth: .infinity, alignment: .leading)
+            .id(foldId)
+
+        case .unifiedRow(let rawIdx, let line):
+            let foldEnd = foldRegions[rawIdx]
+            let isFolded = collapsedBlockStarts.contains(rawIdx)
+            let foldedHasChanges = isFolded && foldEnd.map { end in
+                ((rawIdx + 1)...min(end, totalRawCount - 1)).contains { isChangedRow($0) }
+            } ?? false
+            fullUnifiedRow(
+                rawIdx: rawIdx,
+                line: line,
+                foldEnd: foldEnd,
+                isFolded: isFolded,
+                foldedHasChanges: foldedHasChanges,
+                isActiveMatch: activeSearchRawIndex == rawIdx
+            )
+            .frame(minWidth: minContentWidth, maxWidth: .infinity, alignment: .leading)
+            .id("u-\(rawIdx)")
+
+        case .splitRow(let rawIdx, let left, let right):
+            let foldEnd = foldRegions[rawIdx]
+            let isFolded = collapsedBlockStarts.contains(rawIdx)
+            let foldedHasChanges = isFolded && foldEnd.map { end in
+                ((rawIdx + 1)...min(end, totalRawCount - 1)).contains { isChangedRow($0) }
+            } ?? false
+            HStack(spacing: 0) {
+                fullSplitCell(
+                    rawIdx: rawIdx,
+                    line: left,
+                    isLeft: true,
+                    colWidth: splitColWidth,
+                    foldEnd: nil,
+                    isFolded: false,
+                    foldedHasChanges: false,
+                    isActiveMatch: activeSearchRawIndex == rawIdx
+                )
+                Rectangle().fill(appearance.borderSubtleColor).frame(width: 1)
+                fullSplitCell(
+                    rawIdx: rawIdx,
+                    line: right,
+                    isLeft: false,
+                    colWidth: splitColWidth,
+                    foldEnd: foldEnd,
+                    isFolded: isFolded,
+                    foldedHasChanges: foldedHasChanges,
+                    isActiveMatch: activeSearchRawIndex == rawIdx
+                )
+            }
+            .frame(minWidth: minContentWidth, alignment: .leading)
+            .id("s-\(rawIdx)")
         }
     }
 
@@ -1107,6 +1184,7 @@ struct FullFileDiffSheetView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help(isFolded ? "Expand code block" : "Collapse code block")
                 } else {
                     Color.clear.frame(width: 14, height: 16)
                 }
@@ -1127,6 +1205,7 @@ struct FullFileDiffSheetView: View {
 
             Text(attr)
                 .font(.system(size: store.settings.monoFontSize, design: .monospaced))
+                .fixedSize(horizontal: true, vertical: false)
                 .textSelection(.enabled)
 
             if isFolded, let foldEnd {
@@ -1234,6 +1313,7 @@ struct FullFileDiffSheetView: View {
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                             if foldedHasChanges {
                                 Circle().fill(Color(hex: "#34D399")).frame(width: 5, height: 5)
+                                .help("Overview ruler — click or drag to jump to edits or search matches")
                             }
                         }
                         .foregroundColor(appearance.accentColor)

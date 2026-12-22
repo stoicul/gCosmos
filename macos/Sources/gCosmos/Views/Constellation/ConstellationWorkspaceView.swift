@@ -220,6 +220,7 @@ struct ConstellationWorkspaceView: View {
                 CosmosButton(title: "Fit", appearance: appearance, compact: true) {
                     fitCanvas(bounds: data.bounds)
                 }
+                .help("Fit entire constellation graph in view")
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
@@ -253,6 +254,7 @@ struct ConstellationWorkspaceView: View {
                 ) {
                     isolateFocus.toggle()
                 }
+                .help("Show only nodes connected to the selected item")
             }
 
             CosmosIconButton(

@@ -33,7 +33,13 @@ final class ObservatoryStore: ObservableObject {
     @Published var activePrFileDiff: FileDiff?
     @Published var prDetailLoading = false
 
-    @Published var activeView: ObservatoryTab = .live
+    @Published var activeView: ObservatoryTab = .live {
+        didSet {
+            if activeView == .live {
+                expandLiveSpaceFoldersInCurrentView()
+            }
+        }
+    }
     @Published var graphScope: GraphScope = .local
     @Published var inspectorVisible: Bool = true {
         didSet {
@@ -103,7 +109,7 @@ final class ObservatoryStore: ObservableObject {
     @Published var liveActivityByProject: [String: Date] = [:]
     @Published var liveActivityByWorktree: [String: Date] = [:]
     @Published var liveActivityByFile: [String: Date] = [:]
-    @Published var liveClockNow = Date()
+    let clockTicker = LiveClockTicker()
     @Published var liveEvents: [LiveActivityEvent] = []
     @Published var recentActivityTarget: (projectRoot: String, projectName: String, worktreePath: String, label: String, isMain: Bool, observedAt: Date)?
 
@@ -114,13 +120,17 @@ final class ObservatoryStore: ObservableObject {
     private var liveRadarInFlight = false
     private var lastPrAutoRefreshAt: Date = .distantPast
     private var lastWorkspaceSweepAt: Date = .distantPast
+    private var lastSecondaryProbeAt: Date = .distantPast
     private var fileMtimeCache: [String: TimeInterval] = [:]
+    private var autoExpandedLiveFolderIds = Set<String>()
     private var autoFetchTimer: Timer?
     private var toastDismissWork: DispatchWorkItem?
     private var ghostWork: DispatchWorkItem?
     private var repoLoadGeneration: UInt64 = 0
     private var commitDetailGeneration: UInt64 = 0
     private var commitFileDiffGeneration: UInt64 = 0
+    private var branchNetGeneration: UInt64 = 0
+    private var workingDiffGeneration: UInt64 = 0
     private var dragSource: (refLabel: String, oid: String)?
     private var isHydrating = true
 
@@ -300,6 +310,60 @@ final class ObservatoryStore: ObservableObject {
         updateSettings { s in
             if let idx = s.workspaceFolders.firstIndex(where: { $0.id == id }) {
                 s.workspaceFolders[idx].isCollapsed.toggle()
+                if s.workspaceFolders[idx].isCollapsed {
+                    autoExpandedLiveFolderIds.insert(id)
+                }
+            }
+        }
+    }
+
+    func expandSpaceFolderIfNeeded(forProjectRoot projectRoot: String, forceOnActivity: Bool = true) {
+        let key = ThemeCatalog.normalizeProjectKey(projectRoot)
+        var folderIdsToOpen: [String] = []
+        for folder in settings.workspaceFolders where folder.isCollapsed {
+            if !forceOnActivity && autoExpandedLiveFolderIds.contains(folder.id) {
+                continue
+            }
+            let repos = reposByFolderId[folder.id] ?? []
+            if repos.contains(where: { ThemeCatalog.normalizeProjectKey($0.rootPath) == key }) {
+                folderIdsToOpen.append(folder.id)
+            }
+        }
+        guard !folderIdsToOpen.isEmpty else { return }
+        for id in folderIdsToOpen {
+            autoExpandedLiveFolderIds.insert(id)
+        }
+        updateSettings { s in
+            for id in folderIdsToOpen {
+                if let idx = s.workspaceFolders.firstIndex(where: { $0.id == id }) {
+                    s.workspaceFolders[idx].isCollapsed = false
+                }
+            }
+        }
+    }
+
+    func expandLiveSpaceFoldersInCurrentView() {
+        let now = Date()
+        var folderIdsToOpen: [String] = []
+        for folder in settings.workspaceFolders where folder.isCollapsed {
+            if autoExpandedLiveFolderIds.contains(folder.id) { continue }
+            let repos = reposByFolderId[folder.id] ?? []
+            if repos.contains(where: {
+                isProjectLive($0.rootPath, now: now)
+                    || ($0.dirtyCount + $0.untrackedCount > 0 && isRecentEpoch($0.lastActivityEpoch, now: now))
+            }) {
+                folderIdsToOpen.append(folder.id)
+            }
+        }
+        guard !folderIdsToOpen.isEmpty else { return }
+        for id in folderIdsToOpen {
+            autoExpandedLiveFolderIds.insert(id)
+        }
+        updateSettings { s in
+            for id in folderIdsToOpen {
+                if let idx = s.workspaceFolders.firstIndex(where: { $0.id == id }) {
+                    s.workspaceFolders[idx].isCollapsed = false
+                }
             }
         }
     }
@@ -486,18 +550,17 @@ final class ObservatoryStore: ObservableObject {
         return best
     }
 
-    func isWorktreeLive(_ wt: WorktreeInfo, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds) -> Bool {
+    func isWorktreeLive(_ wt: WorktreeInfo, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds, now: Date = Date()) -> Bool {
         guard let d = effectiveActivityDate(for: wt) else { return false }
-        return liveClockNow.timeIntervalSince(d) <= windowSeconds
+        return now.timeIntervalSince(d) <= windowSeconds
     }
 
-    func isProjectLive(_ projectRoot: String, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds) -> Bool {
+    func isProjectLive(_ projectRoot: String, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds, now: Date = Date()) -> Bool {
         let key = ThemeCatalog.normalizeProjectKey(projectRoot)
-        let now = liveClockNow
         if let d = liveActivityByProject[key], now.timeIntervalSince(d) <= windowSeconds {
             return true
         }
-        if let wts = worktreesByProject[key], wts.contains(where: { isWorktreeLive($0, windowSeconds: windowSeconds) }) {
+        if let wts = worktreesByProject[key], wts.contains(where: { isWorktreeLive($0, windowSeconds: windowSeconds, now: now) }) {
             return true
         }
         return false
@@ -505,7 +568,8 @@ final class ObservatoryStore: ObservableObject {
 
     func isSpaceFolderLive(_ folder: WorkspaceFolder, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds) -> Bool {
         let repos = reposByFolderId[folder.id] ?? []
-        return repos.contains { isProjectLive($0.rootPath, windowSeconds: windowSeconds) }
+        let now = Date()
+        return repos.contains { isProjectLive($0.rootPath, windowSeconds: windowSeconds, now: now) }
     }
 
     func fileActivityDate(checkoutRoot: String?, filePath: String) -> Date? {
@@ -513,9 +577,8 @@ final class ObservatoryStore: ObservableObject {
         let wtKey = ThemeCatalog.normalizeProjectKey(checkoutRoot)
         let fileKey = "\(wtKey)::\(filePath)"
         let observed = liveActivityByFile[fileKey]
-        let diskUrl = URL(fileURLWithPath: checkoutRoot).appendingPathComponent(filePath)
-        let disk = (try? FileManager.default.attributesOfItem(atPath: diskUrl.path)[.modificationDate] as? Date)
-        switch (observed, disk) {
+        let cachedDisk = fileMtimeCache[fileKey].flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+        switch (observed, cachedDisk) {
         case let (a?, b?): return max(a, b)
         case let (a?, nil): return a
         case let (nil, b?): return b
@@ -523,9 +586,9 @@ final class ObservatoryStore: ObservableObject {
         }
     }
 
-    func isFileLive(checkoutRoot: String?, filePath: String, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds) -> Bool {
+    func isFileLive(checkoutRoot: String?, filePath: String, windowSeconds: TimeInterval = ObservatoryStore.liveBadgeWindowSeconds, now: Date = Date()) -> Bool {
         guard let d = fileActivityDate(checkoutRoot: checkoutRoot, filePath: filePath) else { return false }
-        return liveClockNow.timeIntervalSince(d) <= windowSeconds
+        return now.timeIntervalSince(d) <= windowSeconds
     }
 
     var hasAnyLiveActivity: Bool {
@@ -581,32 +644,49 @@ final class ObservatoryStore: ObservableObject {
         }
     }
 
+    private func purgeWorktreeCache(wtKey: String) {
+        liveActivityByWorktree.removeValue(forKey: wtKey)
+        let prefix = "\(wtKey)::"
+        liveActivityByFile = liveActivityByFile.filter { !$0.key.hasPrefix(prefix) }
+        fileMtimeCache = fileMtimeCache.filter { !$0.key.hasPrefix(prefix) }
+    }
+
     private func pollLiveActivity() async {
         guard !loading, !liveRadarInFlight else { return }
         liveRadarInFlight = true
         defer { liveRadarInFlight = false }
 
         let now = Date()
-        liveClockNow = now
-        if let rt = recentActivityTarget, now.timeIntervalSince(rt.observedAt) > Self.liveBadgeWindowSeconds {
-            recentActivityTarget = nil
+        let tickInterval: TimeInterval = activeView == .live ? 5.0 : 15.0
+        if now.timeIntervalSince(clockTicker.now) >= tickInterval {
+            clockTicker.now = now
+        }
+        if let rt = recentActivityTarget {
+            let expired = now.timeIntervalSince(rt.observedAt) > Self.liveBadgeWindowSeconds
+            let missing = !FileManager.default.fileExists(atPath: rt.worktreePath)
+            if expired || missing {
+                recentActivityTarget = nil
+            }
         }
 
         // Periodic background Space sweep so dormant repos that start receiving edits/commits appear live.
-        if now.timeIntervalSince(lastWorkspaceSweepAt) >= 12 {
+        if now.timeIntervalSince(lastWorkspaceSweepAt) >= 30 {
             lastWorkspaceSweepAt = now
             let folders = settings.workspaceFolders
             let map = await Task.detached {
                 GitProcessRunner.shared.scanWorkspaceFolders(folders)
             }.value
-            reposByFolderId = map
-            rebuildFlattenedWorkspaceRepos()
+            if reposByFolderId != map {
+                reposByFolderId = map
+                rebuildFlattenedWorkspaceRepos()
+            }
         }
 
-        // Collect unique project roots to probe in real time: active project + recently active repos across Spaces.
+        // Probe active project on every tick (3.5s) and secondary active repos every ~10.5s to avoid process storms.
         var monitorRoots: [String] = []
         var seenRootKeys = Set<String>()
         func addMonitoredRoot(_ path: String) {
+            guard FileManager.default.fileExists(atPath: path) else { return }
             let k = ThemeCatalog.normalizeProjectKey(path)
             if seenRootKeys.insert(k).inserted {
                 monitorRoots.append(path)
@@ -615,9 +695,13 @@ final class ObservatoryStore: ObservableObject {
         if let active = activeProjectRoot {
             addMonitoredRoot(active)
         }
-        for repo in workspaceRepos where isRepoActiveInLive(repo, now: now) || isProjectLive(repo.rootPath) {
-            if monitorRoots.count >= 10 { break }
-            addMonitoredRoot(repo.rootPath)
+        let includeSecondary = now.timeIntervalSince(lastSecondaryProbeAt) >= 10.0
+        if includeSecondary {
+            lastSecondaryProbeAt = now
+            for repo in workspaceRepos where isRepoActiveInLive(repo, now: now) || isProjectLive(repo.rootPath, now: now) {
+                if monitorRoots.count >= 10 { break }
+                addMonitoredRoot(repo.rootPath)
+            }
         }
 
         guard !monitorRoots.isEmpty else { return }
@@ -639,14 +723,38 @@ final class ObservatoryStore: ObservableObject {
             return collected
         }
 
-        var crossProjectCandidate: (projectRoot: String, projectName: String, wt: WorktreeInfo, isNewWt: Bool, focusFile: String?)?
+        var crossProjectCandidate: (projectRoot: String, projectName: String, wt: WorktreeInfo, isNewWt: Bool, focusFile: String?, headOrBranchChanged: Bool)?
         var activeHeadOrBranchChanged = false
+        var deletedActiveWorktreeRoot: String?
         let activeProjKey = activeProjectRoot.map { ThemeCatalog.normalizeProjectKey($0) }
 
         for (projRoot, latest) in probedResults {
             let projKey = ThemeCatalog.normalizeProjectKey(projRoot)
             let projName = URL(fileURLWithPath: projRoot).lastPathComponent
             let prevList = worktreesByProject[projKey] ?? []
+
+            // Handle deleted/pruned worktrees cleanly even on first comparison or if active tab pointed to one.
+            let latestKeys = Set(latest.map { ThemeCatalog.normalizeProjectKey($0.path) })
+            for prevWt in prevList {
+                let prevWtKey = ThemeCatalog.normalizeProjectKey(prevWt.path)
+                if !latestKeys.contains(prevWtKey) {
+                    purgeWorktreeCache(wtKey: prevWtKey)
+                    if let rt = recentActivityTarget,
+                       ThemeCatalog.normalizeProjectKey(rt.worktreePath) == prevWtKey {
+                        recentActivityTarget = nil
+                    }
+                }
+            }
+
+            if case .worktree(let openWtPath) = activeTabByProject[projKey] {
+                let openWtKey = ThemeCatalog.normalizeProjectKey(openWtPath)
+                if !latestKeys.contains(openWtKey) || !FileManager.default.fileExists(atPath: openWtPath) {
+                    activeTabByProject[projKey] = .main
+                    if projKey == activeProjKey {
+                        deletedActiveWorktreeRoot = projRoot
+                    }
+                }
+            }
 
             if prevList.isEmpty {
                 worktreesByProject[projKey] = latest
@@ -655,7 +763,7 @@ final class ObservatoryStore: ObservableObject {
 
             let prevByKey = Dictionary(uniqueKeysWithValues: prevList.map { (ThemeCatalog.normalizeProjectKey($0.path), $0) })
             var newlyCreated: [WorktreeInfo] = []
-            var changed: [WorktreeInfo] = []
+            var changed: [(wt: WorktreeInfo, headOrBranchChanged: Bool)] = []
             var latestFileByWtKey: [String: String] = [:]
 
             for wt in latest {
@@ -665,29 +773,35 @@ final class ObservatoryStore: ObservableObject {
                     let didChangeBranch = prev.branch != wt.branch
                     let didChangeHead = prev.headOid != wt.headOid
                     let didChangeDirty = prev.dirtyCount != wt.dirtyCount
-                    let didChangeMtime = wt.lastActivityEpoch > prev.lastActivityEpoch && prev.lastActivityEpoch > 0
+                    let didChangeMtime = wt.lastActivityEpoch > prev.lastActivityEpoch
 
                     if didChangeBranch || didChangeHead || didChangeDirty || didChangeMtime {
                         liveActivityByWorktree[wtKey] = now
                         liveActivityByProject[projKey] = now
-                        changed.append(wt)
+                        changed.append((wt, didChangeBranch || didChangeHead))
 
                         var changedFileNames: [String] = []
                         if wt.dirtyCount > 0, (didChangeDirty || didChangeMtime) {
                             let wtURL = URL(fileURLWithPath: wt.path)
-                            let (stFiles, _) = await Task.detached(operation: {
-                                GitProcessRunner.shared.readWorkingTreeStatus(repoURL: wtURL)
+                            let (stFiles, mtimes) = await Task.detached(operation: {
+                                let (files, _) = GitProcessRunner.shared.readWorkingTreeStatus(repoURL: wtURL)
+                                let fm = FileManager.default
+                                var map: [String: TimeInterval] = [:]
+                                for f in files.prefix(500) {
+                                    let fullPath = wtURL.appendingPathComponent(f.path).path
+                                    if let mod = (try? fm.attributesOfItem(atPath: fullPath)[.modificationDate] as? Date)?.timeIntervalSince1970 {
+                                        map[f.path] = mod
+                                    }
+                                }
+                                return (files, map)
                             }).value
-                            let fm = FileManager.default
                             var bestMod: TimeInterval = 0
                             var bestPath: String?
-                            for f in stFiles.prefix(40) {
+                            for f in stFiles.prefix(500) {
                                 let fileKey = "\(wtKey)::\(f.path)"
-                                let fullPath = wtURL.appendingPathComponent(f.path).path
-                                let modEp = (try? fm.attributesOfItem(atPath: fullPath)[.modificationDate] as? Date)?
-                                    .timeIntervalSince1970 ?? 0
+                                let modEp = mtimes[f.path] ?? 0
                                 let prevEp = fileMtimeCache[fileKey]
-                                if prevEp == nil || (modEp > (prevEp ?? 0)) || (now.timeIntervalSince1970 - modEp <= 15) {
+                                if prevEp == nil || (modEp > (prevEp ?? 0)) || (modEp > 0 && now.timeIntervalSince1970 - modEp <= 15) {
                                     liveActivityByFile[fileKey] = now
                                     changedFileNames.append(URL(fileURLWithPath: f.path).lastPathComponent)
                                     if modEp >= bestMod {
@@ -767,19 +881,38 @@ final class ObservatoryStore: ObservableObject {
                 }
             }
 
-            worktreesByProject[projKey] = latest
+            if prevList != latest {
+                worktreesByProject[projKey] = latest
+            }
 
-            if let primary = newlyCreated.first ?? changed.max(by: { $0.lastActivityEpoch < $1.lastActivityEpoch }) {
-                let isNew = !newlyCreated.isEmpty
-                let pKey = ThemeCatalog.normalizeProjectKey(primary.path)
-                let fPath = latestFileByWtKey[pKey]
-                if crossProjectCandidate == nil
-                    || (isNew && !crossProjectCandidate!.isNewWt)
-                    || (!isNew && primary.lastActivityEpoch > crossProjectCandidate!.wt.lastActivityEpoch)
-                {
-                    crossProjectCandidate = (projRoot, projName, primary, isNew, fPath)
+            if activeView == .live {
+                if !newlyCreated.isEmpty || !changed.isEmpty {
+                    expandSpaceFolderIfNeeded(forProjectRoot: projRoot, forceOnActivity: true)
+                } else if isProjectLive(projRoot, now: now) {
+                    expandSpaceFolderIfNeeded(forProjectRoot: projRoot, forceOnActivity: false)
                 }
             }
+
+            if let primary = newlyCreated.first {
+                let pKey = ThemeCatalog.normalizeProjectKey(primary.path)
+                let fPath = latestFileByWtKey[pKey]
+                if crossProjectCandidate == nil || !crossProjectCandidate!.isNewWt {
+                    crossProjectCandidate = (projRoot, projName, primary, true, fPath, true)
+                }
+            } else if let primary = changed.max(by: { $0.wt.lastActivityEpoch < $1.wt.lastActivityEpoch }) {
+                let pKey = ThemeCatalog.normalizeProjectKey(primary.wt.path)
+                let fPath = latestFileByWtKey[pKey]
+                if crossProjectCandidate == nil
+                    || (!crossProjectCandidate!.isNewWt && primary.wt.lastActivityEpoch > crossProjectCandidate!.wt.lastActivityEpoch)
+                {
+                    crossProjectCandidate = (projRoot, projName, primary.wt, false, fPath, primary.headOrBranchChanged)
+                }
+            }
+        }
+
+        if let rootToReload = deletedActiveWorktreeRoot {
+            showToast(.info, "Active worktree removed — switched to main")
+            await loadRepo(rootToReload, silent: true)
         }
 
         let activeCheckoutKey: String? = {
@@ -804,7 +937,11 @@ final class ObservatoryStore: ObservableObject {
             if activeView == .live && liveFollowEnabled {
                 recentActivityTarget = nil
                 if activeCheckoutKey == targetWtKey && activeProjKey == targetProjKey {
-                    await loadRepo(target.wt.path, silent: true, focusFilePath: target.focusFile)
+                    if !target.headOrBranchChanged && !target.isNewWt {
+                        await refreshWorkingTreeOnly(target.wt.path, focusFilePath: target.focusFile, preserveSelection: false)
+                    } else {
+                        await loadRepo(target.wt.path, silent: true, focusFilePath: target.focusFile)
+                    }
                 } else {
                     selectProjectTab(
                         projectRoot: target.projectRoot,
@@ -824,7 +961,11 @@ final class ObservatoryStore: ObservableObject {
                 // If edits happened inside the currently open checkout while Live Follow is OFF,
                 // update the file list silently so modified rows highlight without moving focus.
                 if activeCheckoutKey == targetWtKey && activeProjKey == targetProjKey {
-                    await loadRepo(target.wt.path, silent: true, preserveSelection: true)
+                    if !target.headOrBranchChanged && !target.isNewWt {
+                        await refreshWorkingTreeOnly(target.wt.path, focusFilePath: nil, preserveSelection: true)
+                    } else {
+                        await loadRepo(target.wt.path, silent: true, preserveSelection: true)
+                    }
                 }
             }
         }
@@ -938,6 +1079,9 @@ final class ObservatoryStore: ObservableObject {
 
         reposByFolderId = map
         rebuildFlattenedWorkspaceRepos()
+        if activeView == .live {
+            expandLiveSpaceFoldersInCurrentView()
+        }
         let repos = workspaceRepos
 
         let preferred =
@@ -991,6 +1135,29 @@ final class ObservatoryStore: ObservableObject {
         focusFilePath: String? = nil,
         preserveSelection: Bool = false
     ) async {
+        if !FileManager.default.fileExists(atPath: targetPath) {
+            if let projRoot = activeProjectRoot,
+               FileManager.default.fileExists(atPath: projRoot),
+               ThemeCatalog.normalizeProjectKey(projRoot) != ThemeCatalog.normalizeProjectKey(targetPath)
+            {
+                let projKey = ThemeCatalog.normalizeProjectKey(projRoot)
+                activeTabByProject[projKey] = .main
+                purgeWorktreeCache(wtKey: ThemeCatalog.normalizeProjectKey(targetPath))
+                if let rt = recentActivityTarget,
+                   ThemeCatalog.normalizeProjectKey(rt.worktreePath) == ThemeCatalog.normalizeProjectKey(targetPath) {
+                    recentActivityTarget = nil
+                }
+                showToast(.info, "Worktree removed — switched to main")
+                await loadRepo(projRoot, commitLimitOverride: commitLimitOverride, silent: silent)
+                return
+            }
+            if !silent {
+                self.error = "Repository path no longer exists: \(targetPath)"
+            }
+            loading = false
+            return
+        }
+
         if !silent {
             loading = true
             error = nil
@@ -1004,24 +1171,39 @@ final class ObservatoryStore: ObservableObject {
         let scope = graphScope
         let previousPaths = Set(workingTree.map(\.path))
         do {
-            let payload = try await Task.detached {
-                try GitProcessRunner.shared.openRepoObservatory(repoURL: URL(fileURLWithPath: targetPath), commitLimit: limit, scope: scope)
+            let (payload, fileMtimes) = try await Task.detached {
+                let p = try GitProcessRunner.shared.openRepoObservatory(repoURL: URL(fileURLWithPath: targetPath), commitLimit: limit, scope: scope)
+                let fm = FileManager.default
+                let rootUrl = URL(fileURLWithPath: p.summary.rootPath)
+                let wtKey = ThemeCatalog.normalizeProjectKey(p.summary.rootPath)
+                var mtimes: [String: TimeInterval] = [:]
+                for f in p.workingTree.prefix(500) {
+                    let fullPath = rootUrl.appendingPathComponent(f.path).path
+                    if let mod = (try? fm.attributesOfItem(atPath: fullPath)[.modificationDate] as? Date)?.timeIntervalSince1970 {
+                        mtimes["\(wtKey)::\(f.path)"] = mod
+                    }
+                }
+                return (p, mtimes)
             }.value
 
             guard repoLoadGeneration == repoGen else { return }
 
+            for (k, v) in fileMtimes {
+                fileMtimeCache[k] = v
+            }
+
             let isDifferentRoot = ThemeCatalog.normalizeProjectKey(previousRoot ?? "")
                 != ThemeCatalog.normalizeProjectKey(payload.summary.rootPath)
 
-            summary = payload.summary
-            layout = payload.layout
-            macroCapsules = payload.macroCapsules
-            workingTree = payload.workingTree
-            stashes = payload.stashes
-            lanes = payload.lanes
-            snapshots = payload.snapshots
-            activeOperation = payload.activeOperation
-            conflictedFiles = payload.conflictedFiles
+            if summary != payload.summary { summary = payload.summary }
+            if layout != payload.layout { layout = payload.layout }
+            if macroCapsules != payload.macroCapsules { macroCapsules = payload.macroCapsules }
+            if workingTree != payload.workingTree { workingTree = payload.workingTree }
+            if stashes != payload.stashes { stashes = payload.stashes }
+            if lanes != payload.lanes { lanes = payload.lanes }
+            if snapshots != payload.snapshots { snapshots = payload.snapshots }
+            if activeOperation != payload.activeOperation { activeOperation = payload.activeOperation }
+            if conflictedFiles != payload.conflictedFiles { conflictedFiles = payload.conflictedFiles }
             for ev in payload.commandEvents {
                 appendCommandEvent(ev)
             }
@@ -1081,8 +1263,69 @@ final class ObservatoryStore: ObservableObject {
         loading = false
     }
 
+    func refreshWorkingTreeOnly(
+        _ targetPath: String,
+        focusFilePath: String? = nil,
+        preserveSelection: Bool = false
+    ) async {
+        guard FileManager.default.fileExists(atPath: targetPath) else {
+            await loadRepo(targetPath, silent: true)
+            return
+        }
+        repoLoadGeneration &+= 1
+        let repoGen = repoLoadGeneration
+        let previousPaths = Set(workingTree.map(\.path))
+        let wtKey = ThemeCatalog.normalizeProjectKey(targetPath)
+
+        let (wtFiles, fileMtimes) = await Task.detached {
+            let rootUrl = URL(fileURLWithPath: targetPath)
+            let (files, _) = GitProcessRunner.shared.readWorkingTreeStatus(repoURL: rootUrl)
+            let fm = FileManager.default
+            var mtimes: [String: TimeInterval] = [:]
+            for f in files.prefix(500) {
+                let fullPath = rootUrl.appendingPathComponent(f.path).path
+                if let mod = (try? fm.attributesOfItem(atPath: fullPath)[.modificationDate] as? Date)?.timeIntervalSince1970 {
+                    mtimes["\(wtKey)::\(f.path)"] = mod
+                }
+            }
+            return (files, mtimes)
+        }.value
+
+        guard repoLoadGeneration == repoGen else { return }
+
+        for (k, v) in fileMtimes {
+            fileMtimeCache[k] = v
+        }
+
+        if workingTree != wtFiles {
+            workingTree = wtFiles
+            activityPulse += 1
+        }
+
+        let focusedFile = focusFilePath.flatMap { fp in
+            wtFiles.first { $0.path == fp }
+        }
+        let newlyAddedOrModified = !preserveSelection
+            ? wtFiles.first { !previousPaths.contains($0.path) }
+            : nil
+        let currentPreserved = selectedWorkingFile.flatMap { cur in
+            wtFiles.first { $0.path == cur.path && $0.staged == cur.staged }
+        }
+        let matchingFile = preserveSelection
+            ? (currentPreserved ?? wtFiles.first)
+            : (focusedFile ?? newlyAddedOrModified ?? currentPreserved ?? wtFiles.first)
+
+        if selectedWorkingFile != matchingFile {
+            selectedWorkingFile = matchingFile
+        }
+        await loadWorkingDiff(repoPath: targetPath, file: matchingFile)
+    }
+
     func selectProject(_ projectRoot: String) {
         activeProjectRoot = projectRoot
+        if activeView == .live {
+            expandSpaceFolderIfNeeded(forProjectRoot: projectRoot, forceOnActivity: false)
+        }
         if settings.lastProjectRoot != projectRoot {
             updateSettings { $0.lastProjectRoot = projectRoot }
         }
@@ -1331,12 +1574,55 @@ final class ObservatoryStore: ObservableObject {
         }
     }
 
+    func openWorkingFileFullModal(file: WorkingTreeFile) {
+        guard let root = summary?.rootPath else { return }
+        fullFileModalCommitOid = nil
+        fullFileModalFilePath = file.path
+        fullFileModalDiff = nil
+        fullFileModalError = nil
+        fullFileModalLoading = true
+        fullFileModalOpen = true
+
+        Task {
+            do {
+                let (diff, ev) = try await Task.detached {
+                    try GitProcessRunner.shared.diffWorkingFile(
+                        repoURL: URL(fileURLWithPath: root),
+                        filePath: file.path,
+                        staged: file.staged,
+                        isUntracked: file.status == .untracked,
+                        fullContext: true
+                    )
+                }.value
+                guard fullFileModalCommitOid == nil, fullFileModalFilePath == file.path else { return }
+                fullFileModalDiff = diff
+                fullFileModalLoading = false
+                appendCommandEvent(ev)
+            } catch {
+                guard fullFileModalCommitOid == nil, fullFileModalFilePath == file.path else { return }
+                fullFileModalError = error.localizedDescription
+                fullFileModalLoading = false
+            }
+        }
+    }
+
+    func openBranchFileFullModal(filePath: String) {
+        guard summary?.rootPath != nil, let net = branchNetSummary else { return }
+        openCommitFileFullModal(oid: net.headOid, filePath: filePath)
+    }
+
     func loadBranchNetSummary(repoPath: String) async {
+        branchNetGeneration &+= 1
+        let gen = branchNetGeneration
         let prevPath = branchFileDiff?.path
         do {
             let net = try await Task.detached {
                 try GitProcessRunner.shared.readBranchNetSummary(repoURL: URL(fileURLWithPath: repoPath))
             }.value
+            guard branchNetGeneration == gen,
+                  ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                return
+            }
             branchNetSummary = net
             if let net,
                let target = (prevPath.flatMap { p in net.files.first { $0.path == p } } ?? net.files.first) {
@@ -1348,12 +1634,17 @@ final class ObservatoryStore: ObservableObject {
                         filePath: target.path
                     )
                 }.value
+                guard branchNetGeneration == gen,
+                      ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                    return
+                }
                 branchFileDiff = diff
                 appendCommandEvent(ev)
             } else {
                 branchFileDiff = nil
             }
         } catch {
+            guard branchNetGeneration == gen else { return }
             branchNetSummary = nil
             branchFileDiff = nil
         }
@@ -1388,6 +1679,8 @@ final class ObservatoryStore: ObservableObject {
     }
 
     func loadWorkingDiff(repoPath: String, file: WorkingTreeFile?) async {
+        workingDiffGeneration &+= 1
+        let gen = workingDiffGeneration
         guard let file else {
             activeWorkingDiff = nil
             activeImageDiff = nil
@@ -1398,6 +1691,10 @@ final class ObservatoryStore: ObservableObject {
                 let img = await Task.detached {
                     GitProcessRunner.shared.readImageDiffData(repoURL: URL(fileURLWithPath: repoPath), filePath: file.path, staged: file.staged)
                 }.value
+                guard workingDiffGeneration == gen,
+                      ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                    return
+                }
                 activeImageDiff = img
                 activeWorkingDiff = nil
             } else {
@@ -1410,10 +1707,15 @@ final class ObservatoryStore: ObservableObject {
                         isUntracked: file.status == .untracked
                     )
                 }.value
+                guard workingDiffGeneration == gen,
+                      ThemeCatalog.normalizeProjectKey(summary?.rootPath ?? "") == ThemeCatalog.normalizeProjectKey(repoPath) else {
+                    return
+                }
                 activeWorkingDiff = diff
                 appendCommandEvent(ev)
             }
         } catch {
+            guard workingDiffGeneration == gen else { return }
             self.error = error.localizedDescription
         }
     }

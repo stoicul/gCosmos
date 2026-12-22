@@ -115,6 +115,11 @@ public enum SyntaxHighlighter {
         isLightTheme: Bool,
         searchQuery: String = ""
     ) -> AttributedString {
+        if text.count > 1500 {
+            var plain = AttributedString(String(text.prefix(1500)) + " …")
+            plain.foregroundColor = baseTextColor
+            return plain
+        }
         var result = AttributedString()
         if spans.isEmpty {
             appendSyntaxTokens(text, emphasized: false, lineKind: lineKind, baseTextColor: baseTextColor, isLightTheme: isLightTheme, into: &result)

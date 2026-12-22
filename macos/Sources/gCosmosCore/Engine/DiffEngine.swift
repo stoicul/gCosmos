@@ -30,6 +30,9 @@ public enum DiffEngine {
     /// Computes intra-line character emphasis spans for a 1-to-1 removed/added line pair
     /// using UTF-16 character offsets safe for Swift `String` slicing / `NSString`.
     public static func computeWordSpans(oldLine: String, newLine: String) -> ([WordSpan], [WordSpan]) {
+        if oldLine.count > 1000 || newLine.count > 1000 {
+            return ([], [])
+        }
         let oldClean = oldLine.hasSuffix("\r") ? String(oldLine.dropLast()) : oldLine
         let newClean = newLine.hasSuffix("\r") ? String(newLine.dropLast()) : newLine
 
@@ -90,6 +93,7 @@ public enum DiffEngine {
             let addEnd = i
 
             let pairCount = min(remEnd - remStart, addEnd - addStart)
+            if pairCount > 250 { continue }
             for offset in 0..<pairCount {
                 let (oldSpans, newSpans) = computeWordSpans(
                     oldLine: lines[remStart + offset].content,

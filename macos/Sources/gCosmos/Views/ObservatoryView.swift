@@ -102,6 +102,7 @@ struct ObservatoryView: View {
                     intensity: appearance.ambientEffectIntensity,
                     activityPulse: store.activityPulse
                 )
+                .equatable()
             }
 
             if let toast = store.toast {
@@ -217,7 +218,7 @@ struct ObservatoryView: View {
                             .background(RoundedRectangle(cornerRadius: 6).fill(isActive ? appearance.accentColor.opacity(0.16) : Color.clear))
                         }
                         .buttonStyle(.plain)
-                        .help(tooltip(for: tab))
+                        .help(tabHelpText(for: tab))
                     }
                 }
                 .padding(2)
@@ -379,16 +380,16 @@ struct ObservatoryView: View {
         }
     }
 
-    private func tooltip(for tab: ObservatoryTab) -> String {
+    private func tabHelpText(for tab: ObservatoryTab) -> String {
         switch tab {
-        case .live: return "Live — Real-time workspace activity, active checkouts & edits"
-        case .history: return "History — Commit graph, branches, stashes & tags"
-        case .constellation: return "Constellation — Interactive branch, worktree & commit topology"
-        case .staging: return "Staging — Stage hunks/lines, commit buckets & Time Machine"
-        case .conflicts: return "Conflicts — Visual Block-Lego merge & rebase conflict resolver"
-        case .rebase: return "Rebase — Visual interactive rebase (reorder, reword, squash, drop)"
-        case .orbit: return "Orbit — Worktrees, stacked branches, submodules & Git LFS"
-        case .explore: return "Explore — Git bisect, file timeline, blame & repository search"
+        case .live: return "Live Activity Monitor across active worktrees and editors (⌘1)"
+        case .history: return "Git History commit graph and file inspector (⌘2)"
+        case .constellation: return "Constellation topology map of branches, worktrees, and PRs (⌘3)"
+        case .staging: return "Staging Workbench & Commit Buckets (⌘4)"
+        case .conflicts: return "Block-Lego 3-way Conflict Resolver (⌘5)"
+        case .rebase: return "Visual Rebase Studio & Smart Hunk Absorb (⌘6)"
+        case .orbit: return "Worktree Orbit, Stacked Branches, Submodules & LFS (⌘7)"
+        case .explore: return "Repository Archaeology, Blame & Bisect (⌘8)"
         }
     }
 

@@ -581,4 +581,74 @@ struct gCosmosCoreTests {
         let reDecoded = try JSONDecoder().decode(AppSettings.self, from: roundTripped)
         #expect(reDecoded == decoded)
     }
+
+    @Test("Live probe filters deleted/prunable worktrees and detects edits across >30 dirty files")
+    func liveProbeDeletedWorktreeAndManyChanges() throws {
+        let repo = try makeTempRepo(name: "live_probe_edge")
+        let wtPath = repo.deletingLastPathComponent().appendingPathComponent("wt_\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: repo)
+            try? FileManager.default.removeItem(at: wtPath)
+        }
+
+        let runner = GitProcessRunner.shared
+        try "init\n".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        _ = try runner.stageAllSafe(repoURL: repo)
+        _ = try runner.createCommit(repoURL: repo, summary: "init", body: nil, amend: false)
+
+        // Add linked worktree and then delete it from disk without `git worktree prune`
+        _ = try runner.addWorktree(repoURL: repo, worktreePath: wtPath.path, branch: "feat/deleted-wt", createNew: true, startPoint: nil)
+        let beforeDelete = try runner.probeWorktreesActivity(repoURL: repo)
+        #expect(beforeDelete.count == 2)
+
+        try FileManager.default.removeItem(at: wtPath)
+        let afterDelete = try runner.probeWorktreesActivity(repoURL: repo)
+        #expect(afterDelete.count == 1)
+        #expect(afterDelete.first?.isMain == true)
+
+        // Deleted directory throws invalidRepository cleanly rather than running git in an inherited cwd
+        var threwInvalid = false
+        do {
+            _ = try runner.readRepoSummary(repoURL: wtPath)
+        } catch {
+            threwInvalid = true
+        }
+        #expect(threwInvalid)
+
+        // Create >30 untracked/dirty files including a filename with spaces, then touch file #35 into the future
+        for idx in 0..<36 {
+            let fname = idx == 35 ? "file with spaces 35.txt" : String(format: "file_%02d.txt", idx)
+            try "v1\n".write(to: repo.appendingPathComponent(fname), atomically: true, encoding: .utf8)
+        }
+        let baseline = try runner.probeWorktreesActivity(repoURL: repo)
+        #expect(baseline.first?.dirtyCount == 36)
+        let baseEpoch = baseline.first?.lastActivityEpoch ?? 0
+
+        let futureDate = Date().addingTimeInterval(60)
+        try FileManager.default.setAttributes(
+            [.modificationDate: futureDate],
+            ofItemAtPath: repo.appendingPathComponent("file with spaces 35.txt").path
+        )
+        let afterEdit = try runner.probeWorktreesActivity(repoURL: repo)
+        #expect((afterEdit.first?.lastActivityEpoch ?? 0) > baseEpoch)
+
+        // Untracked directory path should not fail diffWorkingFile
+        let dirURL = repo.appendingPathComponent("untracked_dir")
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let (dirDiff, _) = try runner.diffWorkingFile(repoURL: repo, filePath: "untracked_dir/", staged: false, isUntracked: true)
+        #expect(dirDiff.hunks.isEmpty)
+
+        // Full-context working tree diff should include unchanged surrounding lines
+        let multi = (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        let multiURL = repo.appendingPathComponent("multi.txt")
+        try multi.write(to: multiURL, atomically: true, encoding: .utf8)
+        _ = try runner.stageFiles(repoURL: repo, paths: ["multi.txt"])
+        _ = try runner.createCommit(repoURL: repo, summary: "add multi", body: nil, amend: false)
+
+        let edited = (1...20).map { $0 == 10 ? "line 10 edited" : "line \($0)" }.joined(separator: "\n") + "\n"
+        try edited.write(to: multiURL, atomically: true, encoding: .utf8)
+        let (fullWorkingDiff, _) = try runner.diffWorkingFile(repoURL: repo, filePath: "multi.txt", staged: false, isUntracked: false, fullContext: true)
+        #expect(fullWorkingDiff.hunks.count == 1)
+        #expect((fullWorkingDiff.hunks.first?.lines.count ?? 0) >= 20)
+    }
 }

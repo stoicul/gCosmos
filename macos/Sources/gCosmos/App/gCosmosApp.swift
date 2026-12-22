@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import gCosmosCore
 
@@ -62,52 +61,6 @@ struct gCosmosApp: App {
                 Button("Explore") { store.activeView = .explore }
                     .keyboardShortcut("8", modifiers: .command)
             }
-        }
-
-        MenuBarExtra("gCosmos", systemImage: "point.3.connected.trianglepath.dotted") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("gCosmos Observatory")
-                    .font(.headline)
-                Text("Repo: \(store.summary?.repoName ?? URL(fileURLWithPath: store.repoInput).lastPathComponent)")
-                    .font(.caption)
-                Text("Branch: \(store.summary?.headRef ?? "detached")")
-                    .font(.caption)
-                Text("Working tree entries: \(store.workingTree.count)")
-                    .font(.caption)
-                Divider()
-                Button("Open gCosmos Window") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    if let window = NSApp.windows.first {
-                        window.makeKeyAndOrderFront(nil)
-                    }
-                }
-                Button("Refresh Status") {
-                    if let root = store.summary?.rootPath {
-                        Task { await store.loadRepo(root) }
-                    } else {
-                        store.bootstrap()
-                    }
-                }
-                if let release = store.updateStatus.availableRelease {
-                    Button("Install Update v\(release.version) & Restart") {
-                        NSApp.activate(ignoringOtherApps: true)
-                        Task { await store.installAvailableUpdate() }
-                    }
-                } else {
-                    Button("Check for Updates...") {
-                        Task { await store.checkForUpdates(manual: true) }
-                    }
-                }
-                Button("Visual Time Machine...") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    store.timeMachineOpen = true
-                }
-                Divider()
-                Button("Quit gCosmos") {
-                    NSApplication.shared.terminate(nil)
-                }
-            }
-            .padding(10)
         }
     }
 }

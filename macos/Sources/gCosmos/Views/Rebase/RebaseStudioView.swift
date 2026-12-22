@@ -67,14 +67,14 @@ struct RebaseStudioView: View {
                                             }
                                             .buttonStyle(.plain)
                                             .disabled(idx == 0)
-                                            .help("Move commit up")
+                                            .help("Move commit up in rebase order")
 
                                             Button { moveItem(from: idx, to: idx + 1) } label: {
                                                 Image(systemName: "arrow.down")
                                             }
                                             .buttonStyle(.plain)
                                             .disabled(idx == items.count - 1)
-                                            .help("Move commit down")
+                                            .help("Move commit down in rebase order")
 
                                             Picker("Action", selection: Binding(
                                                 get: { items[idx].action },
@@ -119,6 +119,7 @@ struct RebaseStudioView: View {
                     Spacer()
                     Image(systemName: "sparkles")
                         .foregroundColor(Color(hex: "#A855F7"))
+                        .help("Smart Hunk Absorb — trace unstaged edits back to ancestor commits")
                 }
 
                 CosmosCard(appearance: appearance) {

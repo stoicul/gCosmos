@@ -77,6 +77,7 @@ struct HistoryWorkspaceView: View {
                         appearance: appearance
                     )
                     .fixedSize(horizontal: true, vertical: false)
+                    .help("Zoom Orbit: Macro feature capsules, Standard graph rails, or Micro detail cards")
 
                     CosmosSegmentedPicker(
                         options: GraphScope.allCases.map { ($0, $0.rawValue) },
@@ -131,6 +132,7 @@ struct HistoryWorkspaceView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles")
                         .foregroundColor(Color(hex: "#A855F7"))
+                        .help("In-memory dry-run merge preview (git merge-tree)")
                     Text("Ghost Preview (\(preview.headRef.prefix(12)) → \(preview.baseRef.prefix(12))):")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(appearance.textPrimaryColor)

@@ -44,22 +44,44 @@ struct WindowAppearanceConfigurator: NSViewRepresentable {
     let isLight: Bool
     let obsidianBg: NSColor
 
+    final class Coordinator {
+        var lastWindowNumber: Int?
+        var lastIsTranslucent: Bool?
+        var lastIsLight: Bool?
+        var lastBg: NSColor?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
-            updateWindow(for: view)
+            updateWindow(for: view, coordinator: context.coordinator)
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
-            updateWindow(for: nsView)
+            updateWindow(for: nsView, coordinator: context.coordinator)
         }
     }
 
-    private func updateWindow(for view: NSView) {
+    private func updateWindow(for view: NSView, coordinator: Coordinator) {
         guard let window = view.window else { return }
+        if coordinator.lastWindowNumber == window.windowNumber,
+           coordinator.lastIsTranslucent == isTranslucent,
+           coordinator.lastIsLight == isLight,
+           coordinator.lastBg == obsidianBg {
+            return
+        }
+        coordinator.lastWindowNumber = window.windowNumber
+        coordinator.lastIsTranslucent = isTranslucent
+        coordinator.lastIsLight = isLight
+        coordinator.lastBg = obsidianBg
+
         window.isOpaque = !isTranslucent
         window.backgroundColor = isTranslucent ? .clear : obsidianBg
         window.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)

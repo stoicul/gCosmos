@@ -288,13 +288,21 @@ struct GitDoctorSheetView: View {
     private func severityIcon(_ s: CheckSeverity) -> some View {
         switch s {
         case .ok:
-            Image(systemName: "checkmark.circle.fill").foregroundColor(Color(hex: "#34D399"))
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundColor(Color(hex: "#34D399"))
+                .help("Check passed")
         case .warn:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Color(hex: "#FBBF24"))
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(Color(hex: "#FBBF24"))
+                .help("Warning")
         case .error:
-            Image(systemName: "xmark.circle.fill").foregroundColor(Color(hex: "#F43F5E"))
+            Image(systemName: "xmark.circle.fill")
+                .foregroundColor(Color(hex: "#F43F5E"))
+                .help("Error — action needed")
         case .info:
-            Image(systemName: "info.circle.fill").foregroundColor(Color(hex: "#38BDF8"))
+            Image(systemName: "info.circle.fill")
+                .foregroundColor(Color(hex: "#38BDF8"))
+                .help("Information")
         }
     }
 }
@@ -547,6 +555,7 @@ struct CommandPaletteSheetView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                .help(store.tapeExpanded ? "Collapse git command log" : "Expand git command log")
                     }
                 }
                 .padding(8)
@@ -578,6 +587,7 @@ struct CommandTapeView: View {
                     .foregroundColor(appearance.textSecondaryColor)
                 }
                 .buttonStyle(.plain)
+                .help(store.tapeExpanded ? "Collapse git command log" : "Expand git command log")
 
                 if let latest = store.commandEvents.first {
                     Text("\(latest.program) \(latest.argsRedacted.joined(separator: " "))")

@@ -33,7 +33,7 @@ struct OrbitStudioView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Prune stale worktree administrative files")
+                            .help("Remove stale entries for deleted worktrees (git worktree prune)")
 
                             Button {
                                 Task { await refreshAll() }
@@ -42,7 +42,7 @@ struct OrbitStudioView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .help("Refresh worktrees, stacks, submodules & LFS")
+                            .help("Refresh worktrees, stacks, submodules, and LFS status")
                         }
 
                         HStack(spacing: 6) {
@@ -128,6 +128,7 @@ struct OrbitStudioView: View {
                                         }
                                         .buttonStyle(.plain)
                                         .foregroundColor(Color(hex: "#F43F5E"))
+                                        .help("Remove worktree")
                                     }
                                 }
                                 .padding(7)

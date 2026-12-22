@@ -19,17 +19,40 @@ public struct RGBColor: Hashable, Sendable {
 
 public extension Color {
     init(hex: String, alpha: Double = 1.0) {
-        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
-        var value: UInt64 = 0
-        Scanner(string: cleaned).scanHexInt64(&value)
-        if cleaned.count == 6 {
-            let r = Double((value >> 16) & 0xFF) / 255.0
-            let g = Double((value >> 8) & 0xFF) / 255.0
-            let b = Double(value & 0xFF) / 255.0
-            self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
-        } else {
-            self.init(.sRGB, red: 0.984, green: 0.573, blue: 0.235, opacity: alpha)
+        let bytes = Array(hex.utf8)
+        var start = 0
+        var end = bytes.count
+        while start < end && (bytes[start] == 0x20 || bytes[start] == 0x09 || bytes[start] == 0x23) {
+            start += 1
         }
+        while end > start && (bytes[end - 1] == 0x20 || bytes[end - 1] == 0x09) {
+            end -= 1
+        }
+        if end - start == 6 {
+            @inline(__always)
+            func nibble(_ b: UInt8) -> UInt64? {
+                switch b {
+                case 0x30...0x39: return UInt64(b - 0x30)
+                case 0x41...0x46: return UInt64(b - 0x41 + 10)
+                case 0x61...0x66: return UInt64(b - 0x61 + 10)
+                default: return nil
+                }
+            }
+            if let n0 = nibble(bytes[start]),
+               let n1 = nibble(bytes[start + 1]),
+               let n2 = nibble(bytes[start + 2]),
+               let n3 = nibble(bytes[start + 3]),
+               let n4 = nibble(bytes[start + 4]),
+               let n5 = nibble(bytes[start + 5])
+            {
+                let r = Double((n0 << 4) | n1) / 255.0
+                let g = Double((n2 << 4) | n3) / 255.0
+                let b = Double((n4 << 4) | n5) / 255.0
+                self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
+                return
+            }
+        }
+        self.init(.sRGB, red: 0.984, green: 0.573, blue: 0.235, opacity: alpha)
     }
 }
 
@@ -98,51 +121,70 @@ public struct EffectiveAppearance: Sendable {
     public let hasProjectOverride: Bool
     public let translucentChrome: Bool
 
-    /// When a macOS vibrancy material (`NSVisualEffectView`) is active behind the window,
-    /// the material itself provides frosted density, so theme tint alpha is scaled so the
-    /// desktop wallpaper blur actually shines through cleanly.
-    private var paintAlpha: Double {
-        if backdropEffect != .none {
-            return max(0.08, min(0.85, surfaceOpacity * 0.58))
-        }
-        return surfaceOpacity
-    }
+    public let obsidianColor: Color
+    public let panelColor: Color
+    public let elevatedColor: Color
+    public let hoverColor: Color
+    public let chromeColor: Color
+    public let textPrimaryColor: Color
+    public let textSecondaryColor: Color
+    public let textMutedColor: Color
+    public let accentColor: Color
+    public let accentDeepColor: Color
+    public let secondaryAccentColor: Color
+    public let borderSubtleColor: Color
+    public let borderStrongColor: Color
 
-    public var obsidianColor: Color {
-        theme.bgObsidian.color(alpha: paintAlpha)
-    }
+    public init(
+        theme: ThemePreset,
+        accentPrimary: String,
+        accentDeep: String,
+        surfaceOpacity: Double,
+        backdropEffect: BackdropEffect,
+        ambientEffect: AmbientEffect,
+        ambientEffectIntensity: Double,
+        isWinter: Bool,
+        hasProjectOverride: Bool,
+        translucentChrome: Bool
+    ) {
+        self.theme = theme
+        self.accentPrimary = accentPrimary
+        self.accentDeep = accentDeep
+        self.surfaceOpacity = surfaceOpacity
+        self.backdropEffect = backdropEffect
+        self.ambientEffect = ambientEffect
+        self.ambientEffectIntensity = ambientEffectIntensity
+        self.isWinter = isWinter
+        self.hasProjectOverride = hasProjectOverride
+        self.translucentChrome = translucentChrome
 
-    public var panelColor: Color {
-        theme.bgPanel.color(alpha: min(1.0, paintAlpha + (backdropEffect != .none ? 0.06 : 0.0)))
-    }
+        let paintAlpha = backdropEffect != .none
+            ? max(0.08, min(0.85, surfaceOpacity * 0.58))
+            : surfaceOpacity
+        self.obsidianColor = theme.bgObsidian.color(alpha: paintAlpha)
+        self.panelColor = theme.bgPanel.color(alpha: min(1.0, paintAlpha + (backdropEffect != .none ? 0.06 : 0.0)))
+        self.elevatedColor = theme.bgElevated.color(alpha: min(1.0, paintAlpha + 0.10))
+        self.hoverColor = theme.bgHover.color(alpha: min(1.0, paintAlpha + 0.14))
 
-    public var elevatedColor: Color {
-        theme.bgElevated.color(alpha: min(1.0, paintAlpha + 0.10))
-    }
-
-    public var hoverColor: Color {
-        theme.bgHover.color(alpha: min(1.0, paintAlpha + 0.14))
-    }
-
-    public var chromeColor: Color {
         if translucentChrome {
             let alpha = backdropEffect != .none
                 ? max(0.08, min(0.75, surfaceOpacity * 0.48))
                 : max(0.20, min(0.92, surfaceOpacity))
-            return theme.bgPanel.color(alpha: alpha)
+            self.chromeColor = theme.bgPanel.color(alpha: alpha)
+        } else {
+            let solidAlpha = backdropEffect != .none ? 0.82 : max(0.88, surfaceOpacity)
+            self.chromeColor = theme.bgPanel.color(alpha: solidAlpha)
         }
-        let solidAlpha = backdropEffect != .none ? 0.82 : max(0.88, surfaceOpacity)
-        return theme.bgPanel.color(alpha: solidAlpha)
-    }
 
-    public var textPrimaryColor: Color { Color(hex: theme.textPrimary) }
-    public var textSecondaryColor: Color { Color(hex: theme.textSecondary) }
-    public var textMutedColor: Color { Color(hex: theme.textMuted) }
-    public var accentColor: Color { Color(hex: accentPrimary) }
-    public var accentDeepColor: Color { Color(hex: accentDeep) }
-    public var secondaryAccentColor: Color { Color(hex: theme.accentSecondary) }
-    public var borderSubtleColor: Color { Color(hex: theme.borderBaseHex, alpha: theme.borderSubtleOpacity) }
-    public var borderStrongColor: Color { Color(hex: accentPrimary, alpha: 0.48) }
+        self.textPrimaryColor = Color(hex: theme.textPrimary)
+        self.textSecondaryColor = Color(hex: theme.textSecondary)
+        self.textMutedColor = Color(hex: theme.textMuted)
+        self.accentColor = Color(hex: accentPrimary)
+        self.accentDeepColor = Color(hex: accentDeep)
+        self.secondaryAccentColor = Color(hex: theme.accentSecondary)
+        self.borderSubtleColor = Color(hex: theme.borderBaseHex, alpha: theme.borderSubtleOpacity)
+        self.borderStrongColor = Color(hex: accentPrimary, alpha: 0.48)
+    }
 }
 
 public enum ThemeCatalog {

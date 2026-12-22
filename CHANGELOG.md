@@ -16,6 +16,18 @@ All notable changes to **gCosmos** are documented in this file.
 - Improved collapsed sidebar rail scrolling and sizing on Windows (`app.css`), and added descriptive hover tooltips across workspace tabs, modals, stashes/tags, PR controls, and Orbit Studio actions.
 - Fixed Windows Rust crate compilation imports and dependencies (`gcosmos-core`, `gcosmos-git-cli`, `gcosmos-git-read`).
 
+## [macos-v0.4.2] - 2026-12-22
+
+### App Lifecycle & Live Space Activity
+- Removed the macOS top menu bar (`MenuBarExtra`) icon and service; gCosmos now runs strictly as a standard windowed macOS application.
+- Auto-expanded collapsed Space folders in the Projects sidebar when live repository activity is detected.
+- Filtered deleted/prunable worktrees and fixed live dirty-file activity detection across >30 modified/untracked files and paths containing spaces, plus guarded against deleted directories and untracked directories in working-tree diffs.
+
+### Performance & UI Responsiveness
+- Optimized `GitProcessRunner` with cached base environment, direct `git` binary resolution, and commit epoch caching.
+- Decoupled live relative-age clock ticks (`LiveClockTicker`), added generation guards for branch/working-diff probes, and cached file mtimes in `ObservatoryStore`.
+- Optimized `AmbientEffectOverlay` snowfall rendering (`rendersAsynchronously` + precomputed flakes), `ThemeEngine` hex color parsing & precomputed SwiftUI colors, `WindowAppearanceConfigurator` update caching, and `DiffEngine`/`SyntaxHighlighter` long-line and large-hunk guards.
+
 ## [macos-v0.4.1] - 2026-12-19
 
 ### Full-File Commit Diff Modal & Code Navigation

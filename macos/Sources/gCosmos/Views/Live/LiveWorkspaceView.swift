@@ -5,6 +5,32 @@ struct LiveWorkspaceView: View {
     @ObservedObject var store: ObservatoryStore
     let appearance: EffectiveAppearance
 
+    private static let emeraldColor = Color(hex: "#34D399")
+    private static let emeraldTint = Color(hex: "#10B981", alpha: 0.14)
+    private static let emeraldStroke = Color(hex: "#10B981", alpha: 0.5)
+    private static let roseColor = Color(hex: "#F43F5E")
+    private static let skyColor = Color(hex: "#38BDF8")
+    private static let amberColor = Color(hex: "#FBBF24")
+    private static let violetColor = Color(hex: "#A855F7")
+    private static let orangeColor = Color(hex: "#FB923C")
+
+    private func splitRelativePath(_ path: String) -> (fileName: String, dirPath: String) {
+        if let idx = path.lastIndex(of: "/") {
+            let fileName = String(path[path.index(after: idx)...])
+            let dirPath = String(path[..<idx])
+            return (fileName.isEmpty ? path : fileName, dirPath)
+        }
+        return (path, "")
+    }
+
+    private func lastPathComponentFast(_ path: String) -> String {
+        if let idx = path.lastIndex(of: "/") {
+            let tail = String(path[path.index(after: idx)...])
+            return tail.isEmpty ? path : tail
+        }
+        return path
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if !store.zenDiff {
@@ -106,16 +132,19 @@ struct LiveWorkspaceView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .help(store.liveCheckoutsExpanded ? "Collapse active checkouts & branches strip" : "Expand active checkouts & branches strip")
 
                 BadgePill(
                     text: "\(visibleWorktrees.count) WT",
                     color: Color(hex: "#A855F7")
                 )
+                .help("Active worktrees visible in this project")
                 if !visibleBranches.isEmpty {
                     BadgePill(
                         text: "\(visibleBranches.count) BR",
                         color: appearance.secondaryAccentColor
                     )
+                    .help("Recently active local branches")
                 }
 
                 if !store.liveCheckoutsExpanded {
@@ -254,9 +283,9 @@ struct LiveWorkspaceView: View {
             }
             return false
         }()
-        let label = wt.branch ?? URL(fileURLWithPath: wt.path).lastPathComponent
+        let label = wt.branch ?? lastPathComponentFast(wt.path)
         let isLive = store.isWorktreeLive(wt)
-        let age = store.effectiveActivityDate(for: wt).map { relativeAge(from: $0) }
+        let ageDate = store.effectiveActivityDate(for: wt)
 
         HStack(spacing: 5) {
             if isLive {
@@ -281,10 +310,12 @@ struct LiveWorkspaceView: View {
                     .foregroundColor(Color(hex: "#FB923C"))
             }
 
-            if let age {
-                Text(age)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundColor(appearance.textMutedColor)
+            if let ageDate {
+                LiveElapsedText(
+                    date: ageDate,
+                    ticker: store.clockTicker,
+                    color: appearance.textMutedColor
+                )
             }
         }
         .padding(.horizontal, 8)
@@ -333,8 +364,8 @@ struct LiveWorkspaceView: View {
 
     @ViewBuilder
     private func liveActiveBranchPill(projectRoot: String?, branch: BranchRef) -> some View {
-        let age = branch.lastCommitEpoch > 0
-            ? relativeAge(from: Date(timeIntervalSince1970: TimeInterval(branch.lastCommitEpoch)))
+        let ageDate = branch.lastCommitEpoch > 0
+            ? Date(timeIntervalSince1970: TimeInterval(branch.lastCommitEpoch))
             : nil
         let isRecent = store.isRecentEpoch(branch.lastCommitEpoch)
         let isBranchLive = branch.isHead && (activeWorktreeInfo.map { store.isWorktreeLive($0) } ?? false)
@@ -354,10 +385,12 @@ struct LiveWorkspaceView: View {
                 .foregroundColor((branch.isHead || isBranchLive) ? appearance.textPrimaryColor : appearance.textSecondaryColor)
                 .lineLimit(1)
                 .frame(maxWidth: 140, alignment: .leading)
-            if let age {
-                Text(age)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundColor(isRecent ? Color(hex: "#34D399") : appearance.textMutedColor)
+            if let ageDate {
+                LiveElapsedText(
+                    date: ageDate,
+                    ticker: store.clockTicker,
+                    color: isRecent ? Self.emeraldColor : appearance.textMutedColor
+                )
             }
         }
         .padding(.horizontal, 8)
@@ -411,29 +444,40 @@ struct LiveWorkspaceView: View {
     private var liveChangesAndTimelinePane: some View {
         let isLive = activeWorktreeInfo.map { store.isWorktreeLive($0) } ?? false
         let activeDate = activeWorktreeInfo.flatMap { store.effectiveActivityDate(for: $0) }
-        let statusBadgeText: String = isLive
-            ? "LIVE"
-            : (activeDate.map { store.elapsedString(from: $0, now: store.liveClockNow, includeAgo: true) } ?? "IDLE")
         let checkoutPath = store.summary?.rootPath ?? store.activeProjectRoot
+        let now = Date()
         let visibleEvents = store.showOlderInLive
             ? store.liveEvents
-            : store.liveEvents.filter { Date().timeIntervalSince($0.timestamp) <= ObservatoryStore.liveRecencyWindowSeconds }
+            : store.liveEvents.filter { now.timeIntervalSince($0.timestamp) <= ObservatoryStore.liveRecencyWindowSeconds }
 
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(isLive ? Color(hex: "#34D399") : appearance.accentColor)
+                        .fill(isLive ? Self.emeraldColor : appearance.accentColor)
                         .frame(width: 8, height: 8)
                     Text(store.summary?.headRef ?? "Detached HEAD")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(appearance.textPrimaryColor)
                         .lineLimit(1)
                     Spacer()
-                    BadgePill(
-                        text: statusBadgeText,
-                        color: isLive ? Color(hex: "#34D399") : appearance.textSecondaryColor
-                    )
+                    if isLive {
+                        BadgePill(text: "LIVE", color: Self.emeraldColor)
+                    } else if let activeDate {
+                        LiveElapsedText(
+                            date: activeDate,
+                            ticker: store.clockTicker,
+                            includeAgo: true,
+                            font: .system(size: 10.5, weight: .semibold, design: .monospaced),
+                            color: appearance.textSecondaryColor
+                        )
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(appearance.textSecondaryColor.opacity(0.14)))
+                        .overlay(Capsule().stroke(appearance.textSecondaryColor.opacity(0.35), lineWidth: 1))
+                    } else {
+                        BadgePill(text: "IDLE", color: appearance.textSecondaryColor)
+                    }
                 }
 
                 if let checkoutPath {
@@ -452,16 +496,19 @@ struct LiveWorkspaceView: View {
                                 mode: store.settings.preferredTerminal.rawValue
                             )
                         }
+                        .help("Open this checkout in external terminal")
                     }
 
                     CosmosButton(title: "Staging (\(store.workingTree.count))", icon: "tray.and.arrow.up", appearance: appearance, compact: true) {
                         store.activeView = .staging
                     }
+                    .help("Open Staging Workbench (⌘4)")
 
                     if let pr = matchingPrForHead, let root = store.activeProjectRoot {
                         CosmosButton(title: "PR #\(pr.number)", icon: "arrow.triangle.pull", appearance: appearance, compact: true) {
                             store.selectProjectTab(projectRoot: root, tab: .pr(number: pr.number))
                         }
+                        .help("Open PR #\(pr.number) workspace")
                     }
                     Spacer()
                 }
@@ -546,8 +593,10 @@ struct LiveWorkspaceView: View {
                                                 )
                                                 Spacer()
                                             }
-                                            ForEach(net.files) { f in
-                                                liveCommitFileRow(oid: nil, file: f, isOverall: true)
+                                            LazyVStack(alignment: .leading, spacing: 5) {
+                                                ForEach(net.files) { f in
+                                                    liveCommitFileRow(oid: nil, file: f, isOverall: true)
+                                                }
                                             }
                                         }
                                     }
@@ -566,8 +615,10 @@ struct LiveWorkspaceView: View {
                                                     BadgePill(text: "+\(diff.additions) -\(diff.deletions)", color: Color(hex: "#34D399"))
                                                 }
                                             }
-                                            ForEach(detail.files) { f in
-                                                liveCommitFileRow(oid: detail.commit.oid, file: f, isOverall: false)
+                                            LazyVStack(alignment: .leading, spacing: 5) {
+                                                ForEach(detail.files) { f in
+                                                    liveCommitFileRow(oid: detail.commit.oid, file: f, isOverall: false)
+                                                }
                                             }
                                         }
                                     }
@@ -597,9 +648,11 @@ struct LiveWorkspaceView: View {
                                                         .foregroundColor(isCommitSelected ? appearance.textPrimaryColor : appearance.textSecondaryColor)
                                                         .lineLimit(1)
                                                     Spacer()
-                                                    Text(relativeAge(from: Date(timeIntervalSince1970: TimeInterval(row.commit.timestampEpoch))))
-                                                        .font(.system(size: 9.5, design: .monospaced))
-                                                        .foregroundColor(appearance.textMutedColor)
+                                                    LiveElapsedText(
+                                                        date: Date(timeIntervalSince1970: TimeInterval(row.commit.timestampEpoch)),
+                                                        ticker: store.clockTicker,
+                                                        color: appearance.textMutedColor
+                                                    )
                                                 }
                                                 .padding(.horizontal, 6)
                                                 .padding(.vertical, 4)
@@ -619,8 +672,10 @@ struct LiveWorkspaceView: View {
                                 }
                             }
                         } else {
-                            ForEach(store.workingTree) { file in
-                                liveFileRow(file: file)
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                ForEach(store.workingTree) { file in
+                                    liveFileRow(file: file)
+                                }
                             }
                         }
                     }
@@ -636,8 +691,10 @@ struct LiveWorkspaceView: View {
                                 .foregroundColor(appearance.textMutedColor)
                                 .padding(.vertical, 4)
                         } else {
-                            ForEach(visibleEvents) { ev in
-                                liveEventRow(ev: ev)
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                ForEach(visibleEvents) { ev in
+                                    liveEventRow(ev: ev)
+                                }
                             }
                         }
                     }
@@ -653,9 +710,7 @@ struct LiveWorkspaceView: View {
         let isSelected = store.selectedWorkingFile?.path == file.path && store.selectedWorkingFile?.staged == file.staged
         let checkoutRoot = store.summary?.rootPath ?? store.activeProjectRoot
         let isFileLive = store.isFileLive(checkoutRoot: checkoutRoot, filePath: file.path)
-        let url = URL(fileURLWithPath: file.path)
-        let fileName = url.lastPathComponent
-        let dirPath = url.deletingLastPathComponent().path
+        let (fileName, dirPath) = splitRelativePath(file.path)
 
         HStack(spacing: 7) {
             BadgePill(text: statusCode(file.status), color: statusColor(file.status))
@@ -673,14 +728,17 @@ struct LiveWorkspaceView: View {
             }
             Spacer()
             if isFileLive {
-                BadgePill(text: "LIVE", color: Color(hex: "#34D399"))
+                BadgePill(text: "LIVE", color: Self.emeraldColor)
             } else if let fileDate = store.fileActivityDate(checkoutRoot: checkoutRoot, filePath: file.path) {
-                Text(store.elapsedString(from: fileDate, now: store.liveClockNow, includeAgo: true))
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundColor(appearance.textMutedColor)
+                LiveElapsedText(
+                    date: fileDate,
+                    ticker: store.clockTicker,
+                    includeAgo: true,
+                    color: appearance.textMutedColor
+                )
             }
             if file.staged {
-                BadgePill(text: "Staged", color: Color(hex: "#34D399"))
+                BadgePill(text: "Staged", color: Self.emeraldColor)
             }
         }
         .padding(.horizontal, 8)
@@ -703,10 +761,32 @@ struct LiveWorkspaceView: View {
                 )
         )
         .contentShape(Rectangle())
+        .help("\(file.path)\nClick to inspect diff · Double-click to open full file")
+        .onTapGesture(count: 2) {
+            store.selectedWorkingFile = file
+            store.openWorkingFileFullModal(file: file)
+        }
         .onTapGesture {
             store.selectedWorkingFile = file
             if let root = store.summary?.rootPath {
                 Task { await store.loadWorkingDiff(repoPath: root, file: file) }
+            }
+        }
+        .contextMenu {
+            Button("View Full File with Changes...") {
+                store.selectedWorkingFile = file
+                store.openWorkingFileFullModal(file: file)
+            }
+            Button("Inspect Diff") {
+                store.selectedWorkingFile = file
+                if let root = store.summary?.rootPath {
+                    Task { await store.loadWorkingDiff(repoPath: root, file: file) }
+                }
+            }
+            Divider()
+            Button("Copy File Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.path, forType: .string)
             }
         }
     }
@@ -716,16 +796,14 @@ struct LiveWorkspaceView: View {
         let isSelected = isOverall
             ? store.branchFileDiff?.path == file.path
             : store.commitFileDiff?.path == file.path
-        let url = URL(fileURLWithPath: file.path)
-        let fileName = url.lastPathComponent
-        let dirPath = url.deletingLastPathComponent().path
+        let (fileName, dirPath) = splitRelativePath(file.path)
         let badgeChar = String(file.status.prefix(1)).uppercased()
         let badgeColor: Color = {
             switch badgeChar {
-            case "A": return Color(hex: "#34D399")
-            case "D": return Color(hex: "#F43F5E")
-            case "R": return Color(hex: "#38BDF8")
-            default: return Color(hex: "#FBBF24")
+            case "A": return Self.emeraldColor
+            case "D": return Self.roseColor
+            case "R": return Self.skyColor
+            default: return Self.amberColor
             }
         }()
 
@@ -765,8 +843,11 @@ struct LiveWorkspaceView: View {
                 .stroke(isSelected ? appearance.accentColor.opacity(0.65) : appearance.borderSubtleColor.opacity(0.5), lineWidth: 1)
         )
         .contentShape(Rectangle())
+        .help("\(file.path)\nClick to inspect diff · Double-click to open full file")
         .onTapGesture(count: 2) {
-            if !isOverall, let oid {
+            if isOverall {
+                store.openBranchFileFullModal(filePath: file.path)
+            } else if let oid {
                 store.openCommitFileFullModal(oid: oid, filePath: file.path)
             }
         }
@@ -778,7 +859,15 @@ struct LiveWorkspaceView: View {
             }
         }
         .contextMenu {
-            if !isOverall, let oid {
+            if isOverall {
+                Button("View Full File with Changes...") {
+                    store.openBranchFileFullModal(filePath: file.path)
+                }
+                Button("Inspect Diff") {
+                    store.inspectBranchFile(file.path)
+                }
+                Divider()
+            } else if let oid {
                 Button("View Full File with Changes...") {
                     store.openCommitFileFullModal(oid: oid, filePath: file.path)
                 }
@@ -801,6 +890,7 @@ struct LiveWorkspaceView: View {
                 .font(.system(size: 11))
                 .foregroundColor(eventColor(ev.kind))
                 .padding(.top, 2)
+                .help(eventHelpText(ev.kind))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     if !ev.projectName.isEmpty {
@@ -850,6 +940,7 @@ struct LiveWorkspaceView: View {
                             Image(systemName: "waveform.path.ecg")
                                 .font(.system(size: 11))
                                 .foregroundColor(Color(hex: "#34D399"))
+                                .help("Uncommitted working-tree diff streaming live")
                             Text("Streaming Live Diff")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundColor(Color(hex: "#34D399"))
@@ -861,6 +952,7 @@ struct LiveWorkspaceView: View {
                                     }
                                 }
                             }
+                            .help("Stage this file (git add)")
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -980,14 +1072,6 @@ struct LiveWorkspaceView: View {
         .background(appearance.obsidianColor)
     }
 
-    private func relativeAge(from date: Date) -> String {
-        let diff = max(0, Int(Date().timeIntervalSince(date)))
-        if diff < 60 { return "\(diff)s" }
-        if diff < 3600 { return "\(diff / 60)m" }
-        if diff < 86400 { return "\(diff / 3600)h" }
-        return "\(diff / 86400)d"
-    }
-
     private func statusCode(_ s: FileStatusKind) -> String {
         switch s {
         case .modified: return "M"
@@ -1001,12 +1085,12 @@ struct LiveWorkspaceView: View {
 
     private func statusColor(_ s: FileStatusKind) -> Color {
         switch s {
-        case .modified: return Color(hex: "#FBBF24")
-        case .added: return Color(hex: "#34D399")
-        case .deleted: return Color(hex: "#F43F5E")
-        case .renamed: return Color(hex: "#38BDF8")
-        case .untracked: return Color(hex: "#A855F7")
-        case .conflicted: return Color(hex: "#F43F5E")
+        case .modified: return Self.amberColor
+        case .added: return Self.emeraldColor
+        case .deleted: return Self.roseColor
+        case .renamed: return Self.skyColor
+        case .untracked: return Self.violetColor
+        case .conflicted: return Self.roseColor
         }
     }
 
@@ -1020,12 +1104,22 @@ struct LiveWorkspaceView: View {
         }
     }
 
+    private func eventHelpText(_ kind: LiveEventKind) -> String {
+        switch kind {
+        case .worktreeCreated: return "New worktree detected"
+        case .filesChanged: return "Working-tree file modification"
+        case .commitLanded: return "New commit landed"
+        case .branchSwitched: return "Branch switched"
+        case .prUpdated: return "Pull request updated"
+        }
+    }
+
     private func eventColor(_ kind: LiveEventKind) -> Color {
         switch kind {
-        case .worktreeCreated: return Color(hex: "#A855F7")
-        case .filesChanged: return Color(hex: "#FBBF24")
-        case .commitLanded: return Color(hex: "#34D399")
-        case .branchSwitched: return Color(hex: "#38BDF8")
+        case .worktreeCreated: return Self.violetColor
+        case .filesChanged: return Self.amberColor
+        case .commitLanded: return Self.emeraldColor
+        case .branchSwitched: return Self.skyColor
         case .prUpdated: return Color(hex: "#10B981")
         }
     }
