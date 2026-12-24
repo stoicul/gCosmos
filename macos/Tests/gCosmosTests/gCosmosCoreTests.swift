@@ -651,4 +651,28 @@ struct gCosmosCoreTests {
         #expect(fullWorkingDiff.hunks.count == 1)
         #expect((fullWorkingDiff.hunks.first?.lines.count ?? 0) >= 20)
     }
+
+    @Test("WorkspaceFSEventsWatcher deduplicates nested roots and filters noisy build/object paths")
+    func fseventsPathDeduplicationAndFiltering() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gcosmos_fsevents_\(UUID().uuidString)", isDirectory: true)
+        let sub = base.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let deduped = WorkspaceFSEventsWatcher.deduplicateRootPaths([
+            sub.path,
+            base.path,
+            base.path + "/",
+            base.appendingPathComponent("does_not_exist").path,
+        ])
+        #expect(deduped == [base.standardizedFileURL.path])
+
+        #expect(WorkspaceFSEventsWatcher.shouldIgnoreEventPath("/Users/dev/app/node_modules/pkg/index.js") == true)
+        #expect(WorkspaceFSEventsWatcher.shouldIgnoreEventPath("/Users/dev/app/.build/arm64-apple-macosx/debug") == true)
+        #expect(WorkspaceFSEventsWatcher.shouldIgnoreEventPath("/Users/dev/app/.git/objects/ab/1234") == true)
+        #expect(WorkspaceFSEventsWatcher.shouldIgnoreEventPath("/Users/dev/app/.git/logs/HEAD") == false)
+        #expect(WorkspaceFSEventsWatcher.shouldIgnoreEventPath("/Users/dev/app/.git/HEAD") == false)
+        #expect(WorkspaceFSEventsWatcher.shouldIgnoreEventPath("/Users/dev/app/Sources/Main.swift") == false)
+    }
 }

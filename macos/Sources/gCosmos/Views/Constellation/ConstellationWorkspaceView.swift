@@ -107,14 +107,11 @@ struct ConstellationWorkspaceView: View {
         buildTopology()
     }
 
-    private var selectedNode: ConstellationCanvasNode? {
-        guard let id = selectedNodeId else { return nil }
-        return graphData.nodes.first { $0.id == id }
-    }
-
     var body: some View {
         let data = graphData
-        let inspectorNode = selectedNode
+        let inspectorNode = selectedNodeId.flatMap { id in
+            data.nodes.first { $0.id == id }
+        }
 
         HSplitView {
             VStack(spacing: 0) {

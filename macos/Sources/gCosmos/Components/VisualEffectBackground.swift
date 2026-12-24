@@ -25,13 +25,13 @@ struct VisualEffectBackground: NSViewRepresentable {
             view.state = .inactive
             view.material = .windowBackground
         case .acrylic:
-            view.state = .active
+            view.state = .followsWindowActiveState
             view.material = .hudWindow
         case .mica:
-            view.state = .active
+            view.state = .followsWindowActiveState
             view.material = .sidebar
         case .tabbed:
-            view.state = .active
+            view.state = .followsWindowActiveState
             view.material = .underWindowBackground
         }
         view.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)

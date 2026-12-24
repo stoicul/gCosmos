@@ -38,6 +38,9 @@ final class ObservatoryStore: ObservableObject {
             if activeView == .live {
                 expandLiveSpaceFoldersInCurrentView()
             }
+            if oldValue != activeView {
+                rescheduleLiveRadarTimerIfVisible()
+            }
         }
     }
     @Published var graphScope: GraphScope = .local
@@ -113,6 +116,9 @@ final class ObservatoryStore: ObservableObject {
     @Published var liveEvents: [LiveActivityEvent] = []
     @Published var recentActivityTarget: (projectRoot: String, projectName: String, worktreePath: String, label: String, isMain: Bool, observedAt: Date)?
 
+    @Published var isWindowVisible: Bool = true
+    @Published var isLowPowerMode: Bool = ProcessInfo.processInfo.isLowPowerModeEnabled
+
     private let updateService = UpdateService()
     private var updateCheckTimer: Timer?
     private var updateMonitorStarted = false
@@ -120,12 +126,17 @@ final class ObservatoryStore: ObservableObject {
     private var liveRadarInFlight = false
     private var lastPrAutoRefreshAt: Date = .distantPast
     private var lastWorkspaceSweepAt: Date = .distantPast
-    private var lastSecondaryProbeAt: Date = .distantPast
+    private var lastActiveFallbackProbeAt: Date = .distantPast
     private var fileMtimeCache: [String: TimeInterval] = [:]
     private var autoExpandedLiveFolderIds = Set<String>()
     private var autoFetchTimer: Timer?
     private var toastDismissWork: DispatchWorkItem?
     private var ghostWork: DispatchWorkItem?
+    private var fsDebounceWork: DispatchWorkItem?
+    private var pendingDirtyRepoRoots: Set<String> = []
+    private var pendingWorkspaceRescan = false
+    private var visibilityObservers: [NSObjectProtocol] = []
+    private var fsWatcher: WorkspaceFSEventsWatcher?
     private var repoLoadGeneration: UInt64 = 0
     private var commitDetailGeneration: UInt64 = 0
     private var commitFileDiffGeneration: UInt64 = 0
@@ -146,6 +157,19 @@ final class ObservatoryStore: ObservableObject {
         self.repoInput = loaded.lastProjectRoot ?? FileManager.default.currentDirectoryPath
         self.isHydrating = false
         scheduleAutoFetchTimer()
+    }
+
+    deinit {
+        liveRadarTimer?.invalidate()
+        updateCheckTimer?.invalidate()
+        autoFetchTimer?.invalidate()
+        fsDebounceWork?.cancel()
+        toastDismissWork?.cancel()
+        ghostWork?.cancel()
+        fsWatcher?.stop()
+        for obs in visibilityObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
     }
 
     // MARK: - Computed Appearance
@@ -202,6 +226,7 @@ final class ObservatoryStore: ObservableObject {
             self.error = "Failed to save settings: \(error.localizedDescription)"
         }
         scheduleAutoFetchTimer()
+        syncWatchedFolders()
     }
 
     func flushSettings() {
@@ -416,7 +441,7 @@ final class ObservatoryStore: ObservableObject {
         guard mins > 0 else { return }
         autoFetchTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(mins * 60), repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.isWindowVisible else { return }
                 let paths = self.workspaceRepos.map(\.rootPath)
                 guard !paths.isEmpty else { return }
                 _ = await Task.detached {
@@ -424,6 +449,7 @@ final class ObservatoryStore: ObservableObject {
                 }.value
             }
         }
+        autoFetchTimer?.tolerance = 30
     }
 
     // MARK: - Toasts, Errors & Command Tape
@@ -448,22 +474,171 @@ final class ObservatoryStore: ObservableObject {
     // MARK: - Workspace & Repo Loading
 
     func bootstrap() {
+        installVisibilityAndPowerObservers()
+        startFSEventsWatcherIfNeeded()
+        syncWatchedFolders()
         startUpdateMonitorIfNeeded()
-        startLiveRadarIfNeeded()
+        rescheduleLiveRadarTimerIfVisible()
         Task {
             await rescanWorkspace(commitLimitOverride: settings.commitLimit)
         }
     }
 
-    // MARK: - Live Activity Radar & Auto-Focus
+    // MARK: - Window Visibility, Power State & FSEvents
 
-    private func startLiveRadarIfNeeded() {
-        guard liveRadarTimer == nil else { return }
-        liveRadarTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: true) { [weak self] _ in
+    private func installVisibilityAndPowerObservers() {
+        guard visibilityObservers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didMiniaturizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.willCloseNotification,
+            NSApplication.didHideNotification,
+            NSApplication.didUnhideNotification,
+            NSApplication.didBecomeActiveNotification,
+        ]
+        for name in names {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.recomputeWindowVisibility()
+                }
+            }
+            visibilityObservers.append(obs)
+        }
+        let powerObs = nc.addObserver(
+            forName: NSNotification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.pollLiveActivity()
+                self?.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
             }
         }
+        visibilityObservers.append(powerObs)
+        recomputeWindowVisibility()
+    }
+
+    private func recomputeWindowVisibility() {
+        let appHidden = NSApp?.isHidden ?? false
+        let appWindows = (NSApp?.windows ?? []).filter { $0.canBecomeMain }
+        let nextVisible: Bool
+        if appHidden {
+            nextVisible = false
+        } else if appWindows.isEmpty {
+            nextVisible = true
+        } else {
+            nextVisible = appWindows.contains {
+                $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)
+            }
+        }
+
+        let wasVisible = isWindowVisible
+        if isWindowVisible != nextVisible {
+            isWindowVisible = nextVisible
+        }
+
+        if !nextVisible {
+            liveRadarTimer?.invalidate()
+            liveRadarTimer = nil
+            fsDebounceWork?.cancel()
+            fsDebounceWork = nil
+        } else {
+            rescheduleLiveRadarTimerIfVisible()
+            if !wasVisible {
+                clockTicker.now = Date()
+                if !pendingDirtyRepoRoots.isEmpty
+                    || pendingWorkspaceRescan
+                    || Date().timeIntervalSince(lastActiveFallbackProbeAt) >= 15
+                {
+                    Task { await pollLiveActivity(triggeredByFSEvents: !pendingDirtyRepoRoots.isEmpty || pendingWorkspaceRescan) }
+                }
+            }
+        }
+    }
+
+    private func startFSEventsWatcherIfNeeded() {
+        guard fsWatcher == nil else { return }
+        fsWatcher = WorkspaceFSEventsWatcher { [weak self] paths, rescanHint in
+            Task { @MainActor [weak self] in
+                self?.handleFSEvents(paths: paths, rescanHint: rescanHint)
+            }
+        }
+    }
+
+    private func syncWatchedFolders() {
+        var paths = settings.workspaceFolders.map(\.path)
+        if let active = activeProjectRoot, !active.isEmpty {
+            paths.append(active)
+        }
+        fsWatcher?.updateWatchedPaths(paths)
+    }
+
+    private func handleFSEvents(paths: [String], rescanHint: Bool) {
+        if rescanHint {
+            pendingWorkspaceRescan = true
+        }
+
+        var repoRoots: [String] = workspaceRepos.map(\.rootPath)
+        if let active = activeProjectRoot, !active.isEmpty {
+            repoRoots.append(active)
+        }
+        var matchTargets: [(normMatch: String, projectRoot: String)] = []
+        for root in repoRoots {
+            let norm = ThemeCatalog.normalizeProjectKey(root)
+            matchTargets.append((norm, root))
+            if let wts = worktreesByProject[norm] {
+                for wt in wts {
+                    let wtNorm = ThemeCatalog.normalizeProjectKey(wt.path)
+                    if wtNorm != norm {
+                        matchTargets.append((wtNorm, root))
+                    }
+                }
+            }
+        }
+        matchTargets.sort { $0.normMatch.count > $1.normMatch.count }
+
+        for rawPath in paths {
+            let normPath = ThemeCatalog.normalizeProjectKey(rawPath)
+            if let hit = matchTargets.first(where: { target in
+                normPath == target.normMatch || normPath.hasPrefix(target.normMatch + "/")
+            }) {
+                pendingDirtyRepoRoots.insert(hit.projectRoot)
+            } else {
+                pendingWorkspaceRescan = true
+            }
+        }
+
+        guard isWindowVisible else { return }
+        scheduleFSDebouncedPoll()
+    }
+
+    private func scheduleFSDebouncedPoll() {
+        fsDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.pollLiveActivity(triggeredByFSEvents: true)
+            }
+        }
+        fsDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    // MARK: - Live Activity Radar & Auto-Focus
+
+    private func rescheduleLiveRadarTimerIfVisible() {
+        liveRadarTimer?.invalidate()
+        liveRadarTimer = nil
+        guard isWindowVisible else { return }
+
+        let interval: TimeInterval = activeView == .live ? 15.0 : 45.0
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.pollLiveActivity(triggeredByFSEvents: false)
+            }
+        }
+        timer.tolerance = activeView == .live ? 3.0 : 8.0
+        liveRadarTimer = timer
     }
 
     nonisolated static let liveRecencyWindowSeconds: TimeInterval = 48 * 3600
@@ -651,13 +826,13 @@ final class ObservatoryStore: ObservableObject {
         fileMtimeCache = fileMtimeCache.filter { !$0.key.hasPrefix(prefix) }
     }
 
-    private func pollLiveActivity() async {
-        guard !loading, !liveRadarInFlight else { return }
+    private func pollLiveActivity(triggeredByFSEvents: Bool = false) async {
+        guard isWindowVisible, !loading, !liveRadarInFlight else { return }
         liveRadarInFlight = true
         defer { liveRadarInFlight = false }
 
         let now = Date()
-        let tickInterval: TimeInterval = activeView == .live ? 5.0 : 15.0
+        let tickInterval: TimeInterval = activeView == .live ? 10.0 : 30.0
         if now.timeIntervalSince(clockTicker.now) >= tickInterval {
             clockTicker.now = now
         }
@@ -669,8 +844,13 @@ final class ObservatoryStore: ObservableObject {
             }
         }
 
-        // Periodic background Space sweep so dormant repos that start receiving edits/commits appear live.
-        if now.timeIntervalSince(lastWorkspaceSweepAt) >= 30 {
+        let dirtyRoots = pendingDirtyRepoRoots
+        pendingDirtyRepoRoots.removeAll()
+        let shouldRescan = pendingWorkspaceRescan
+        pendingWorkspaceRescan = false
+
+        // Rescan Space folders only on FSEvents directory-level discoveries or a 10-minute safety sweep.
+        if shouldRescan || now.timeIntervalSince(lastWorkspaceSweepAt) >= 600 {
             lastWorkspaceSweepAt = now
             let folders = settings.workspaceFolders
             let map = await Task.detached {
@@ -682,7 +862,7 @@ final class ObservatoryStore: ObservableObject {
             }
         }
 
-        // Probe active project on every tick (3.5s) and secondary active repos every ~10.5s to avoid process storms.
+        // Event-driven probing: probe only repos that had filesystem activity, plus a low-frequency active-repo safety net.
         var monitorRoots: [String] = []
         var seenRootKeys = Set<String>()
         func addMonitoredRoot(_ path: String) {
@@ -692,16 +872,20 @@ final class ObservatoryStore: ObservableObject {
                 monitorRoots.append(path)
             }
         }
-        if let active = activeProjectRoot {
-            addMonitoredRoot(active)
+        for dirtyRoot in dirtyRoots.prefix(12) {
+            addMonitoredRoot(dirtyRoot)
         }
-        let includeSecondary = now.timeIntervalSince(lastSecondaryProbeAt) >= 10.0
-        if includeSecondary {
-            lastSecondaryProbeAt = now
-            for repo in workspaceRepos where isRepoActiveInLive(repo, now: now) || isProjectLive(repo.rootPath, now: now) {
-                if monitorRoots.count >= 10 { break }
-                addMonitoredRoot(repo.rootPath)
-            }
+        let fallbackInterval: TimeInterval = activeView == .live ? 30.0 : 60.0
+        if !triggeredByFSEvents,
+           now.timeIntervalSince(lastActiveFallbackProbeAt) >= fallbackInterval,
+           let active = activeProjectRoot
+        {
+            lastActiveFallbackProbeAt = now
+            addMonitoredRoot(active)
+        } else if let active = activeProjectRoot,
+                  dirtyRoots.contains(where: { ThemeCatalog.normalizeProjectKey($0) == ThemeCatalog.normalizeProjectKey(active) })
+        {
+            lastActiveFallbackProbeAt = now
         }
 
         guard !monitorRoots.isEmpty else { return }
@@ -990,11 +1174,14 @@ final class ObservatoryStore: ObservableObject {
         }
 
         updateCheckTimer?.invalidate()
-        updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.checkForUpdates(manual: false)
+                guard let self, self.isWindowVisible else { return }
+                await self.checkForUpdates(manual: false)
             }
         }
+        timer.tolerance = 60
+        updateCheckTimer = timer
     }
 
     func checkForUpdates(manual: Bool = false) async {
@@ -1077,8 +1264,10 @@ final class ObservatoryStore: ObservableObject {
             GitProcessRunner.shared.scanWorkspaceFolders(folders)
         }.value
 
+        lastWorkspaceSweepAt = Date()
         reposByFolderId = map
         rebuildFlattenedWorkspaceRepos()
+        syncWatchedFolders()
         if activeView == .live {
             expandLiveSpaceFoldersInCurrentView()
         }
@@ -1111,6 +1300,7 @@ final class ObservatoryStore: ObservableObject {
 
         if let preferred {
             activeProjectRoot = preferred.rootPath
+            syncWatchedFolders()
             if settings.lastProjectRoot != preferred.rootPath {
                 updateSettings { $0.lastProjectRoot = preferred.rootPath }
             }
@@ -1323,6 +1513,7 @@ final class ObservatoryStore: ObservableObject {
 
     func selectProject(_ projectRoot: String) {
         activeProjectRoot = projectRoot
+        syncWatchedFolders()
         if activeView == .live {
             expandSpaceFolderIfNeeded(forProjectRoot: projectRoot, forceOnActivity: false)
         }
@@ -1353,6 +1544,7 @@ final class ObservatoryStore: ObservableObject {
 
     func selectProjectTab(projectRoot: String, tab: ProjectTabRef, focusFilePath: String? = nil) {
         activeProjectRoot = projectRoot
+        syncWatchedFolders()
         if settings.lastProjectRoot != projectRoot {
             updateSettings { $0.lastProjectRoot = projectRoot }
         }

@@ -100,7 +100,9 @@ struct ObservatoryView: View {
                 AmbientEffectOverlay(
                     effect: appearance.ambientEffect,
                     intensity: appearance.ambientEffectIntensity,
-                    activityPulse: store.activityPulse
+                    activityPulse: store.activityPulse,
+                    isPaused: !store.isWindowVisible,
+                    isLowPowerMode: store.isLowPowerMode
                 )
                 .equatable()
             }

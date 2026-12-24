@@ -199,26 +199,71 @@ public final class GitProcessRunner: @unchecked Sendable {
         guard fm.fileExists(atPath: repoURL.path) else {
             throw GitCliError.invalidRepository(repoURL.path)
         }
-        let topRes = try runGit(cwd: repoURL, args: ["rev-parse", "--show-toplevel"])
-        guard topRes.succeeded else {
-            throw GitCliError.invalidRepository(repoURL.path)
+
+        let rootPath: String
+        let rootURL: URL
+        let gitDirPath: String
+        var usedFastDir = false
+
+        if lightweight {
+            let resolvedURL = repoURL.resolvingSymlinksInPath()
+            var isGitDir: ObjCBool = false
+            let candidateGit = resolvedURL.appendingPathComponent(".git")
+            if fm.fileExists(atPath: candidateGit.path, isDirectory: &isGitDir), isGitDir.boolValue {
+                rootURL = resolvedURL
+                rootPath = resolvedURL.path
+                gitDirPath = candidateGit.path
+                usedFastDir = true
+            } else {
+                let topRes = try runGit(cwd: repoURL, args: ["rev-parse", "--show-toplevel"])
+                guard topRes.succeeded else {
+                    throw GitCliError.invalidRepository(repoURL.path)
+                }
+                rootPath = topRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                rootURL = URL(fileURLWithPath: rootPath)
+                let gitDirRes = try runGit(cwd: rootURL, args: ["rev-parse", "--git-dir"])
+                let rawGitDir = gitDirRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                gitDirPath = rawGitDir.hasPrefix("/") ? rawGitDir : rootURL.appendingPathComponent(rawGitDir).path
+            }
+        } else {
+            let topRes = try runGit(cwd: repoURL, args: ["rev-parse", "--show-toplevel"])
+            guard topRes.succeeded else {
+                throw GitCliError.invalidRepository(repoURL.path)
+            }
+            rootPath = topRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            rootURL = URL(fileURLWithPath: rootPath)
+            let gitDirRes = try runGit(cwd: rootURL, args: ["rev-parse", "--git-dir"])
+            let rawGitDir = gitDirRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            gitDirPath = rawGitDir.hasPrefix("/") ? rawGitDir : rootURL.appendingPathComponent(rawGitDir).path
         }
-        let rootPath = topRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rootURL = URL(fileURLWithPath: rootPath)
 
-        let gitDirRes = try runGit(cwd: rootURL, args: ["rev-parse", "--git-dir"])
-        let rawGitDir = gitDirRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let gitDirPath = rawGitDir.hasPrefix("/") ? rawGitDir : rootURL.appendingPathComponent(rawGitDir).path
+        let gitDirURL = URL(fileURLWithPath: gitDirPath)
+        let headRef: String?
+        let headOid: String?
+        let isDetached: Bool
 
-        let headSym = try? runGit(cwd: rootURL, args: ["symbolic-ref", "--short", "HEAD"])
-        let headRef: String? = (headSym?.succeeded == true)
-            ? headSym?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            : nil
-        let headOidRes = try? runGit(cwd: rootURL, args: ["rev-parse", "--verify", "HEAD"])
-        let headOid: String? = (headOidRes?.succeeded == true)
-            ? headOidRes?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            : nil
-        let isDetached = headRef == nil && headOid != nil
+        if usedFastDir, let direct = Self.readHeadDirect(gitDirURL: gitDirURL) {
+            headRef = direct.headRef
+            isDetached = direct.isDetached
+            if let oid = direct.headOid {
+                headOid = oid
+            } else {
+                let headOidRes = try? runGit(cwd: rootURL, args: ["rev-parse", "--verify", "HEAD"])
+                headOid = (headOidRes?.succeeded == true)
+                    ? headOidRes?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : nil
+            }
+        } else {
+            let headSym = try? runGit(cwd: rootURL, args: ["symbolic-ref", "--short", "HEAD"])
+            headRef = (headSym?.succeeded == true)
+                ? headSym?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let headOidRes = try? runGit(cwd: rootURL, args: ["rev-parse", "--verify", "HEAD"])
+            headOid = (headOidRes?.succeeded == true)
+                ? headOidRes?.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            isDetached = headRef == nil && headOid != nil
+        }
 
         var localBranches: [BranchRef] = []
         var remoteBranches: [BranchRef] = []
@@ -272,7 +317,6 @@ public final class GitProcessRunner: @unchecked Sendable {
             }
         }
 
-        let gitDirURL = URL(fileURLWithPath: gitDirPath)
         let hasIndexLock = fm.fileExists(atPath: gitDirURL.appendingPathComponent("index.lock").path)
 
         var lastActivityEpoch = Self.computeWorktreeActivityEpoch(
@@ -1704,6 +1748,35 @@ public final class GitProcessRunner: @unchecked Sendable {
         }
 
         return newest
+    }
+
+    private static func readHeadDirect(gitDirURL: URL) -> (headRef: String?, headOid: String?, isDetached: Bool)? {
+        let headURL = gitDirURL.appendingPathComponent("HEAD")
+        guard let raw = try? String(contentsOf: headURL, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("ref:") {
+            let fullRef = trimmed.dropFirst(4).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fullRef.isEmpty else { return nil }
+            let shortRef = fullRef.hasPrefix("refs/heads/")
+                ? String(fullRef.dropFirst("refs/heads/".count))
+                : fullRef
+            let looseRefURL = gitDirURL.appendingPathComponent(fullRef)
+            var oid: String?
+            if let refRaw = try? String(contentsOf: looseRefURL, encoding: .utf8) {
+                let candidate = refRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if candidate.count >= 40 && candidate.allSatisfy(\.isHexDigit) {
+                    oid = candidate
+                }
+            }
+            return (shortRef, oid, false)
+        }
+
+        if trimmed.count >= 40 && trimmed.allSatisfy(\.isHexDigit) {
+            return (nil, trimmed, true)
+        }
+        return nil
     }
 
     private func fastResolveGitDir(worktreeURL: URL) -> URL? {

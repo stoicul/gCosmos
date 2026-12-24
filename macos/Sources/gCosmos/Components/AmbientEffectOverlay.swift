@@ -6,6 +6,8 @@ struct AmbientEffectOverlay: View, Equatable {
     let effect: AmbientEffect
     let intensity: Double
     let activityPulse: Int
+    let isPaused: Bool
+    let isLowPowerMode: Bool
 
     @State private var startDate = Date()
     @State private var lastPulseAt: Date?
@@ -40,12 +42,14 @@ struct AmbientEffectOverlay: View, Equatable {
         lhs.effect == rhs.effect
             && lhs.intensity == rhs.intensity
             && lhs.activityPulse == rhs.activityPulse
+            && lhs.isPaused == rhs.isPaused
+            && lhs.isLowPowerMode == rhs.isLowPowerMode
     }
 
     var body: some View {
         Group {
             if effect == .snowfall {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                TimelineView(.animation(minimumInterval: isLowPowerMode ? (1.0 / 12.0) : (1.0 / 24.0), paused: isPaused)) { timeline in
                     let t = max(0.0, timeline.date.timeIntervalSince(startDate))
                     let meltLevel = computeMeltLevel(at: timeline.date)
                     Canvas(rendersAsynchronously: true) { ctx, size in

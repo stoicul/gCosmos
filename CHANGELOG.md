@@ -2,6 +2,15 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
+## [macos-v0.4.3] - 2026-12-24
+
+### Energy & Background CPU/GPU Optimizations
+- Added `WorkspaceFSEventsWatcher` (`CoreServices` `FSEvents`) to replace blind 3.5s/10s/30s repository polling storms with event-driven probing of only modified repositories, while filtering out noisy build/dependency/git-object directories (`node_modules`, `.build`, `target`, `DerivedData`, `.git/objects`, etc.).
+- Added window occlusion, hide/minimize, and Low Power Mode awareness in `ObservatoryStore`, suspending polling timers while hidden/minimized/occluded, coalescing wakeups with timer `tolerance`, and flushing queued `FSEvents` changes upon becoming visible.
+- Paused `AmbientEffectOverlay` snowfall animations when occluded/hidden and stepped down frame rate (`24fps` normal, `12fps` in Low Power Mode); switched `VisualEffectBackground` vibrancy to `.followsWindowActiveState` when unfocused.
+- Added pure-Swift `.git/HEAD` & loose-ref fast-paths in `GitProcessRunner.readRepoSummary(lightweight: true)` to eliminate redundant `git` subprocess spawns during Space scans.
+- Eliminated duplicate `buildTopology()` evaluation per render in `ConstellationWorkspaceView`.
+
 ## [0.4.1] - 2026-12-19
 
 ### Windows Release (`v0.4.1`) — Live Monitor, Constellation Canvas & Full-File Diff
