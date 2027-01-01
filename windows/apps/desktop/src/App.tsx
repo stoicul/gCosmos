@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
@@ -8,6 +7,8 @@ import {
   ArrowDownCircle,
   ArrowDownToLine,
   ArrowUpFromLine,
+  ChevronDown,
+  ChevronRight,
   CloudDownload,
   Command,
   Compass,
@@ -31,9 +32,13 @@ import {
   Tag,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
+import { clickable } from "./components/a11y";
 import { AmbientEffectOverlay } from "./components/AmbientEffectOverlay";
 import { BrandLogo } from "./components/BrandLogo";
+import { ConfirmDialog, confirmAction, useConfirmStore } from "./components/ConfirmDialog";
+import { isModalOpen } from "./components/Modal";
 import { ArchaeologyStudio } from "./features/archaeology/ArchaeologyStudio";
 import { ConflictResolver } from "./features/conflicts/ConflictResolver";
 import { ConstellationCanvas } from "./features/constellation/ConstellationCanvas";
@@ -105,8 +110,8 @@ import {
   openRepoObservatory,
   pullCurrent,
   pushCurrent,
-  removeWorktree,
   resolveConflictFile,
+  resolveConflictSide,
   restoreSnapshot,
   revertCommit,
   runGitDoctor,
@@ -123,6 +128,28 @@ import {
 } from "./bridge/gcosmosBridge";
 import type { FileDiff, MutationResult, ProjectTabRef, WorkingTreeFile, WorktreeInfo, ZoomOrbit } from "./bridge/types";
 import { DEFAULT_APP_SETTINGS, useAppStore } from "./stores/appStore";
+
+type ActiveView = ReturnType<typeof useAppStore.getState>["activeView"];
+
+const VIEWS: { id: ActiveView; label: string; title: string; icon: typeof Radio }[] = [
+  { id: "live", label: "Live", title: "Live: what is changing right now in your checkouts", icon: Radio },
+  { id: "history", label: "History", title: "History: commit graph, branches, stashes and tags", icon: GitBranch },
+  { id: "constellation", label: "Constellation", title: "Constellation: map of branches, worktrees and pull requests", icon: Activity },
+  { id: "staging", label: "Staging", title: "Staging: choose files, hunks or lines and commit them", icon: GitCommitHorizontal },
+  { id: "conflicts", label: "Conflicts", title: "Conflicts: resolve merge and rebase conflicts", icon: AlertTriangle },
+  { id: "rebase", label: "Rebase", title: "Rebase: reorder, reword, combine or drop commits", icon: Wand2 },
+  { id: "orbit", label: "Orbit", title: "Orbit: worktrees, stacked branches, submodules and Git LFS", icon: Layers },
+  { id: "explore", label: "Explore", title: "Explore: bisect, file history, blame and search", icon: Compass },
+];
+
+const OPERATION_NAMES: Record<string, string> = {
+  merge: "Merge",
+  rebase: "Rebase",
+  cherryPick: "Cherry-pick",
+  revert: "Revert",
+};
+
+const TAGS_SHOWN = 14;
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
 
@@ -276,6 +303,13 @@ export function App() {
 
   const commitFileCtxRef = useRef<HTMLDivElement | null>(null);
   const repoLoadSeqRef = useRef(0);
+  const workingDiffSeqRef = useRef(0);
+  const branchDiffSeqRef = useRef(0);
+  const prLoadSeqRef = useRef(0);
+  /** Key of the checkout the user asked for last, even while it is still loading. */
+  const requestedRepoRef = useRef("");
+  const [syncing, setSyncing] = useState<"fetch" | "pull" | "push" | null>(null);
+  const [allTagsShown, setAllTagsShown] = useState(false);
   const commitFileSeqRef = useRef(0);
 
   const inspectCommitFileSafe = useCallback(
@@ -368,6 +402,7 @@ export function App() {
 
   const loadWorkingDiff = useCallback(
     async (repoPath: string, file: WorkingTreeFile | null) => {
+      const seq = ++workingDiffSeqRef.current;
       if (!file) {
         setActiveWorkingDiff(null);
         setActiveImageDiff(null);
@@ -376,19 +411,25 @@ export function App() {
       try {
         if (isImagePath(file.path)) {
           const img = await getImageDiff(repoPath, file.path, file.staged);
+          if (seq !== workingDiffSeqRef.current) return;
           setActiveImageDiff(img);
           setActiveWorkingDiff(null);
         } else {
-          setActiveImageDiff(null);
           const res = await getWorkingFileDiff(
             repoPath,
             file.path,
             file.staged,
             file.status === "untracked"
           );
+          if (seq !== workingDiffSeqRef.current) return;
+          setActiveImageDiff(null);
           setActiveWorkingDiff(res.diff, res.commandEvent);
         }
       } catch (err) {
+        if (seq !== workingDiffSeqRef.current) return;
+        // Never leave another file's diff under this file's name.
+        setActiveWorkingDiff(null);
+        setActiveImageDiff(null);
         setError(String(err));
       }
     },
@@ -408,6 +449,7 @@ export function App() {
         setError(null);
       }
       const loadSeq = ++repoLoadSeqRef.current;
+      requestedRepoRef.current = normalizeProjectKey(targetPath);
       setActivityPulse((p) => p + 1);
       try {
         const st = useAppStore.getState();
@@ -434,13 +476,17 @@ export function App() {
           payload.conflictedFiles,
           payload.commandEvents
         );
-        setRepoInput(payload.summary.rootPath);
+        requestedRepoRef.current = normalizeProjectKey(payload.summary.rootPath);
+        if (!silent) setRepoInput(payload.summary.rootPath);
         const headBranch = payload.summary.headRef ?? "HEAD";
         const secondBranch =
           payload.summary.localBranches.find((b) => b.name !== headBranch)?.name ??
           headBranch;
-        setBaseRef(headBranch);
-        setHeadRef(secondBranch);
+        // A background refresh must not overwrite refs the user typed into the merge preview.
+        if (isDifferentRoot || st.summary?.headRef !== payload.summary.headRef) {
+          setBaseRef(headBranch);
+          setHeadRef(secondBranch);
+        }
 
         const focusedFile = focusFilePath
           ? payload.workingTree.find((f) => f.path === focusFilePath)
@@ -466,6 +512,8 @@ export function App() {
         const prevBranchPath = useAppStore.getState().branchFileDiff?.path ?? null;
         void getBranchNetSummary(payload.summary.rootPath)
           .then((net) => {
+            if (repoLoadSeqRef.current !== loadSeq) return;
+            const diffSeq = ++branchDiffSeqRef.current;
             setBranchNetSummary(net);
             if (!net || net.files.length === 0) {
               setBranchFileDiff(null);
@@ -481,15 +529,18 @@ export function App() {
               net.headOid,
               firstTarget.path
             )
-              .then((res) => setBranchFileDiff(res.diff, res.commandEvent))
+              .then((res) => {
+                if (branchDiffSeqRef.current === diffSeq) setBranchFileDiff(res.diff, res.commandEvent);
+              })
               .catch(() => {});
           })
           .catch(() => {
+            if (repoLoadSeqRef.current !== loadSeq) return;
             setBranchNetSummary(null);
             setBranchFileDiff(null);
           });
       } catch (err) {
-        setError(String(err));
+        if (repoLoadSeqRef.current === loadSeq) setError(String(err));
       } finally {
         if (!silent) setLoading(false);
       }
@@ -576,20 +627,25 @@ export function App() {
 
   const loadPrWorkspace = useCallback(
     async (projectRoot: string, prNumber: number) => {
+      const seq = ++prLoadSeqRef.current;
       setPrDetailLoading(true);
       setActivePrDetail(null);
       setActivePrFileDiff(null);
       try {
         const detail = await getPrDetail(projectRoot, prNumber);
+        if (seq !== prLoadSeqRef.current) return;
         setActivePrDetail(detail);
         if (detail.files.length > 0) {
           const diffRes = await getPrFileDiff(projectRoot, prNumber, detail.files[0].path);
-          setActivePrFileDiff(diffRes.diff, diffRes.commandEvent);
+          // The user may have picked another file in the meantime.
+          if (seq === prLoadSeqRef.current && !useAppStore.getState().activePrFileDiff) {
+            setActivePrFileDiff(diffRes.diff, diffRes.commandEvent);
+          }
         }
       } catch (err) {
-        setError(String(err));
+        if (seq === prLoadSeqRef.current) setError(String(err));
       } finally {
-        setPrDetailLoading(false);
+        if (seq === prLoadSeqRef.current) setPrDetailLoading(false);
       }
     },
     [setActivePrDetail, setActivePrFileDiff, setError, setPrDetailLoading]
@@ -685,8 +741,9 @@ export function App() {
           setActiveProjectRoot(currentInput);
           void loadRepo(currentInput, commitLimitOverride);
         }
-      } catch {
-        const fallback = useAppStore.getState().repoInput;
+      } catch (err) {
+        showToast("error", `Could not scan your folders: ${String(err)}`);
+        const fallback = useAppStore.getState().activeProjectRoot ?? useAppStore.getState().repoInput;
         if (fallback) {
           setActiveProjectRoot(fallback);
           void loadRepo(fallback, commitLimitOverride);
@@ -698,8 +755,10 @@ export function App() {
       loadRepo,
       refreshProjectPrs,
       refreshProjectWorktrees,
+      refreshProjectStacks,
       setActiveProjectRoot,
       setReposByFolderId,
+      showToast,
     ]
   );
 
@@ -709,29 +768,121 @@ export function App() {
       refreshWorkspace = false
     ): Promise<boolean> => {
       if (!summary) return false;
+      const repoKey = normalizeProjectKey(summary.rootPath);
+      // Reloading must not pull the user back after they moved on to another project.
+      const reload = async (silent: boolean) => {
+        if (requestedRepoRef.current === repoKey) {
+          await loadRepo(summary.rootPath, undefined, silent, null, silent);
+        }
+      };
       setLoading(true);
       setError(null);
       try {
         const res = await fn();
         appendCommandEvent(res.commandEvent);
         showToast("success", res.summary);
-        await loadRepo(summary.rootPath);
+        await reload(false);
         if (refreshWorkspace) {
           const folders = useAppStore.getState().settings.workspaceFolders;
           scanWorkspaceFolders(folders).then(setReposByFolderId).catch(() => {});
         }
         return true;
       } catch (err) {
-        const msg = String(err);
-        setError(msg);
-        showToast("error", msg);
-        await loadRepo(summary.rootPath).catch(() => {});
+        // A failed merge or rebase still changes the repository, so refresh, then show the reason.
+        await reload(true);
+        setError(String(err));
         return false;
       } finally {
         setLoading(false);
       }
     },
     [appendCommandEvent, loadRepo, setError, setLoading, setReposByFolderId, showToast, summary]
+  );
+
+  const runSync = useCallback(
+    async (kind: "fetch" | "pull" | "push") => {
+      if (!summary) return;
+      const root = summary.rootPath;
+      setSyncing(kind);
+      try {
+        await runMutation(() =>
+          kind === "fetch"
+            ? fetchRemote(root, null)
+            : kind === "pull"
+              ? pullCurrent(root, useAppStore.getState().settings.defaultPullRebase)
+              : pushCurrent(root, false)
+        );
+      } finally {
+        setSyncing(null);
+      }
+    },
+    [runMutation, summary]
+  );
+
+  const saveCheckpoint = useCallback(
+    async (label: string): Promise<boolean> => {
+      if (!summary) return false;
+      try {
+        const snap = await captureSnapshot(summary.rootPath, label);
+        setSnapshots([snap, ...useAppStore.getState().snapshots]);
+        showToast("success", `Saved snapshot: ${snap.actionLabel}`);
+        return true;
+      } catch (err) {
+        setError(String(err));
+        return false;
+      }
+    },
+    [setError, setSnapshots, showToast, summary]
+  );
+
+  const mergeWithConfirm = useCallback(
+    async (source: string, target: string, checkoutFirst: boolean) => {
+      if (!summary) return;
+      const ok = await confirmAction({
+        title: `Merge ${source} into ${target}?`,
+        message: `${
+          checkoutFirst ? `gCosmos switches to ${target} first. ` : ""
+        }If both sides changed the same lines, the merge stops and you can resolve or abort it in Conflicts.`,
+        confirmLabel: "Merge",
+      });
+      if (!ok) return;
+      await runMutation(async () => {
+        if (checkoutFirst) await checkoutBranch(summary.rootPath, target);
+        return mergeBranch(summary.rootPath, source);
+      });
+    },
+    [runMutation, summary]
+  );
+
+  const dropStashWithConfirm = useCallback(
+    async (reference: string) => {
+      if (!summary) return;
+      const message = useAppStore.getState().stashes.find((s) => s.reference === reference)?.message;
+      const ok = await confirmAction({
+        title: `Delete ${reference}?`,
+        message: `${message ? `"${message}" ` : "The stashed changes "}will be deleted. They are not part of any branch, so this can't be undone here.`,
+        confirmLabel: "Delete stash",
+        danger: true,
+      });
+      if (ok) await runMutation(() => dropStash(summary.rootPath, reference));
+    },
+    [runMutation, summary]
+  );
+
+  /** Opens one of the eight views, leaving a pull request tab if one is open. */
+  const goToView = useCallback(
+    (view: ActiveView) => {
+      const st = useAppStore.getState();
+      const root = st.activeProjectRoot;
+      if (root) {
+        if (st.activeTabByProject[normalizeProjectKey(root)]?.kind === "pr") {
+          selectProjectTab(root, { kind: "main" });
+        }
+        if (view === "constellation") void refreshProjectStacks(root);
+      }
+      setActiveView(view);
+    },
+    [refreshProjectStacks, selectProjectTab, setActiveView]
   );
 
   const refreshDoctor = useCallback(
@@ -811,7 +962,7 @@ export function App() {
 
     const timer = window.setInterval(async () => {
       const state = useAppStore.getState();
-      if (inFlight || state.loading) return;
+      if (inFlight || state.loading || document.hidden) return;
       inFlight = true;
       try {
         const nowMs = Date.now();
@@ -1166,13 +1317,15 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => useAppStore.setState({ toast: null }), 3500);
+    const visibleMs = toast.kind === "error" ? 9000 : 3500;
+    const t = setTimeout(() => useAppStore.setState({ toast: null }), visibleMs);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Global shortcuts: Ctrl+, Settings, Ctrl+B Sidebar, Ctrl+K Palette, Ctrl+Shift+Z Zen Diff, Ctrl+Shift+T Time Machine, Ctrl+Shift+O Exposé, 1..6 views
+  // Global shortcuts: Ctrl+, Settings, Ctrl+B Sidebar, Ctrl+K Palette, Ctrl+Shift+Z Zen Diff, Ctrl+Shift+T Time Machine, Ctrl+Shift+O Exposé, 1..8 views
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useConfirmStore.getState().request) return;
       if (e.ctrlKey && e.key === ",") {
         e.preventDefault();
         setSettingsOpen(!useAppStore.getState().settingsOpen);
@@ -1203,31 +1356,21 @@ export function App() {
         setExposeOpen(!useAppStore.getState().exposeOpen);
         return;
       }
-      if (e.key === "Escape") {
-        if (useAppStore.getState().settingsOpen) setSettingsOpen(false);
-        if (useAppStore.getState().commandPaletteOpen) setCommandPaletteOpen(false);
-      }
       const target = e.target as HTMLElement | null;
       const typing =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.tagName === "SELECT" ||
         target?.isContentEditable;
-      if (!typing && !e.ctrlKey && !e.altKey) {
-        if (e.key === "1") setActiveView("live");
-        if (e.key === "2") setActiveView("history");
-        if (e.key === "3") setActiveView("constellation");
-        if (e.key === "4") setActiveView("staging");
-        if (e.key === "5") setActiveView("conflicts");
-        if (e.key === "6") setActiveView("rebase");
-        if (e.key === "7") setActiveView("orbit");
-        if (e.key === "8") setActiveView("explore");
+      if (!typing && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !isModalOpen()) {
+        const view = VIEWS[Number(e.key) - 1];
+        if (view) goToView(view.id);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    setActiveView,
+    goToView,
     setCommandPaletteOpen,
     setExposeOpen,
     setSettingsOpen,
@@ -1270,26 +1413,31 @@ export function App() {
       const src = dragSourceRef.current;
       clearGhostDrag();
       if (!summary || !src || src.oid === targetOid) return;
-      void runMutation(async () => {
-        if (summary.headRef !== targetRef && summary.localBranches.some((b) => b.name === targetRef)) {
-          await checkoutBranch(summary.rootPath, targetRef);
-        }
-        return mergeBranch(summary.rootPath, src.refLabel);
-      });
+      const onCurrent = summary.headRef === targetRef || summary.headOid === targetOid;
+      if (!onCurrent && !summary.localBranches.some((b) => b.name === targetRef)) {
+        // Without a branch there is nothing to merge into, and falling back to the current one would surprise.
+        showToast("info", "Drop onto a commit that has a local branch to merge into it.");
+        return;
+      }
+      void mergeWithConfirm(
+        src.refLabel,
+        onCurrent ? summary.headRef ?? "the current commit" : targetRef,
+        !onCurrent
+      );
     },
-    [clearGhostDrag, runMutation, summary]
+    [clearGhostDrag, mergeWithConfirm, showToast, summary]
   );
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [
-      { id: "v-0", label: "View: Live Activity Monitor", category: "View", shortcut: "1", run: () => setActiveView("live") },
-      { id: "v-1", label: "View: Git History (Standard Graph)", category: "View", shortcut: "2", run: () => setActiveView("history") },
-      { id: "v-1b", label: "View: Constellation (Visual Canvas)", category: "View", shortcut: "3", run: () => setActiveView("constellation") },
-      { id: "v-2", label: "View: Staging & Smart Buckets", category: "View", shortcut: "4", run: () => setActiveView("staging") },
-      { id: "v-3", label: "View: Block-Lego Conflict Resolver", category: "View", shortcut: "5", run: () => setActiveView("conflicts") },
-      { id: "v-4", label: "View: Visual Rebase & Smart Absorb", category: "View", shortcut: "6", run: () => setActiveView("rebase") },
-      { id: "v-5", label: "View: Worktree Orbit, Stacks & LFS", category: "View", shortcut: "7", run: () => setActiveView("orbit") },
-      { id: "v-6", label: "View: Bisect Detective & Archaeology", category: "View", shortcut: "8", run: () => setActiveView("explore") },
+      { id: "v-0", label: "View: Live Activity Monitor", category: "View", shortcut: "1", run: () => goToView("live") },
+      { id: "v-1", label: "View: Git History (Standard Graph)", category: "View", shortcut: "2", run: () => goToView("history") },
+      { id: "v-1b", label: "View: Constellation (Visual Canvas)", category: "View", shortcut: "3", run: () => goToView("constellation") },
+      { id: "v-2", label: "View: Staging & Smart Buckets", category: "View", shortcut: "4", run: () => goToView("staging") },
+      { id: "v-3", label: "View: Conflict Resolver", category: "View", shortcut: "5", run: () => goToView("conflicts") },
+      { id: "v-4", label: "View: Visual Rebase & Smart Absorb", category: "View", shortcut: "6", run: () => goToView("rebase") },
+      { id: "v-5", label: "View: Worktree Orbit, Stacks & LFS", category: "View", shortcut: "7", run: () => goToView("orbit") },
+      { id: "v-6", label: "View: Bisect Detective & Archaeology", category: "View", shortcut: "8", run: () => goToView("explore") },
       { id: "expose", label: "Open Multi-Repo Exposé", category: "Workspace", shortcut: "Ctrl+Shift+O", run: () => setExposeOpen(true) },
       { id: "tm", label: "Open Visual Time Machine", category: "Safety", shortcut: "Ctrl+Shift+T", run: () => setTimeMachineOpen(true) },
       { id: "zen", label: "Toggle Zen Diff Zoom", category: "View", shortcut: "Ctrl+Shift+Z", run: () => toggleZenDiff() },
@@ -1398,14 +1546,11 @@ export function App() {
           label: "Save Time Machine Checkpoint Now",
           category: "Safety",
           run: () =>
-            void captureSnapshot(summary.rootPath, "Manual checkpoint").then(() => {
-              showToast("success", "Saved Time Machine checkpoint");
-              void loadRepo(summary.rootPath);
-            }),
+            void saveCheckpoint("Manual checkpoint"),
         },
-        { id: "fetch", label: "Fetch All Remotes (Prune)", category: "Sync", run: () => void runMutation(() => fetchRemote(summary.rootPath, null)) },
-        { id: "pull", label: "Pull Current Branch", category: "Sync", run: () => void runMutation(() => pullCurrent(summary.rootPath, settings.defaultPullRebase)) },
-        { id: "push", label: "Push Current Branch", category: "Sync", run: () => void runMutation(() => pushCurrent(summary.rootPath, false)) },
+        { id: "fetch", label: "Fetch All Remotes (Prune)", category: "Sync", run: () => void runSync("fetch") },
+        { id: "pull", label: "Pull Current Branch", category: "Sync", run: () => void runSync("pull") },
+        { id: "push", label: "Push Current Branch", category: "Sync", run: () => void runSync("push") },
         { id: "stage-safe", label: "Stage All Safe (Skip Quarantine)", category: "Staging", run: () => void runMutation(() => stageAllSafe(summary.rootPath)) },
         { id: "unstage-all", label: "Unstage All Changes", category: "Staging", run: () => void runMutation(() => unstageAll(summary.rootPath)) }
       );
@@ -1424,12 +1569,13 @@ export function App() {
   }, [
     activeProjectRoot,
     applyAmbientMode,
-    loadRepo,
+    goToView,
     refreshDoctor,
     refreshProjectPrs,
     refreshProjectWorktrees,
     runMutation,
-    setActiveView,
+    runSync,
+    saveCheckpoint,
     setCloneInitOpen,
     setDoctorOpen,
     setExposeOpen,
@@ -1437,15 +1583,37 @@ export function App() {
     setTimeMachineOpen,
     setZoomOrbit,
     settings.ambientEffect,
-    settings.defaultPullRebase,
     settings.theme,
-    showToast,
     summary,
     toggleZenDiff,
     updateStatus,
     checkForUpdates,
     installAvailableUpdate,
   ]);
+
+  const createRepository = async (
+    create: () => Promise<MutationResult>,
+    path: string
+  ): Promise<string | null> => {
+    try {
+      const res = await create();
+      appendCommandEvent(res.commandEvent);
+      showToast("success", res.summary);
+      // When the dialog was closed meanwhile, the user is working elsewhere: don't switch projects.
+      if (useAppStore.getState().cloneInitOpen) {
+        setCloneInitOpen(false);
+        selectProject(path);
+      }
+      scanWorkspaceFolders(useAppStore.getState().settings.workspaceFolders)
+        .then(setReposByFolderId)
+        .catch(() => {});
+      return null;
+    } catch (err) {
+      const message = String(err);
+      if (!useAppStore.getState().cloneInitOpen) setError(message);
+      return message;
+    }
+  };
 
   const handleDryRun = async () => {
     if (!summary) return;
@@ -1498,6 +1666,18 @@ export function App() {
     [effectiveAppearance, settings.translucentChrome, settings.monoFontSize]
   );
 
+  const liveCutoffMs = Date.now() - 180_000;
+  const anyLiveActivity =
+    Object.values(liveActivityByProject).some((t) => t >= liveCutoffMs) ||
+    (activeKey ? worktreesByProject[activeKey] ?? [] : []).some(
+      (w) =>
+        Math.max(
+          liveActivityByWorktree[normalizeProjectKey(w.path)] ?? 0,
+          (w.lastActivityEpoch ?? 0) * 1000
+        ) >= liveCutoffMs
+    );
+  const visibleTags = allTagsShown ? summary?.tags ?? [] : (summary?.tags ?? []).slice(0, TAGS_SHOWN);
+
   return (
     <div
       className={`app-shell ${isTranslucent ? "translucent-window" : ""} ${
@@ -1513,131 +1693,40 @@ export function App() {
           <BrandLogo size={28} />
         </div>
 
-        <div className="mode-tabs">
-          <button
-            className={`mode-tab ${activeView === "live" ? "active" : ""}`}
-            title="Live — Real-time workspace activity, active checkouts & edits"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("live");
-            }}
-          >
-            <Radio size={13} /> Live
-            {(() => {
-              const nowMs = Date.now();
-              const anyProjLive = Object.values(liveActivityByProject).some(
-                (t) => t > 0 && nowMs - t <= 180_000
-              );
-              const wts = activeKey ? worktreesByProject[activeKey] ?? [] : [];
-              const anyWtLive = wts.some((w) => {
-                const best = Math.max(
-                  liveActivityByWorktree[normalizeProjectKey(w.path)] ?? 0,
-                  (w.lastActivityEpoch ?? 0) * 1000
-                );
-                return best > 0 && nowMs - best <= 180_000;
-              });
-              return anyProjLive || anyWtLive ? (
-                <span className="pr-check-dot" style={{ background: "#34d399" }} />
-              ) : null;
-            })()}
-          </button>
-          <button
-            className={`mode-tab ${activeView === "history" ? "active" : ""}`}
-            title="History — Commit graph, branches, stashes & tags"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("history");
-            }}
-          >
-            <GitBranch size={13} /> History
-          </button>
-          <button
-            className={`mode-tab ${activeView === "constellation" ? "active" : ""}`}
-            title="Constellation — Interactive branch, worktree & commit topology"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("constellation");
-              if (activeProjectRoot) void refreshProjectStacks(activeProjectRoot);
-            }}
-          >
-            <Activity size={13} /> Constellation
-          </button>
-          <button
-            className={`mode-tab ${activeView === "staging" ? "active" : ""}`}
-            title="Staging — Stage hunks/lines, commit buckets & Time Machine"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("staging");
-            }}
-          >
-            <GitCommitHorizontal size={13} /> Staging
-            {workingTree.length > 0 && <span className="badge badge-coral">{workingTree.length}</span>}
-          </button>
-          <button
-            className={`mode-tab ${activeView === "conflicts" ? "active" : ""}`}
-            title="Conflicts — Visual Block-Lego merge & rebase conflict resolver"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("conflicts");
-            }}
-          >
-            <AlertTriangle size={13} /> Conflicts
-            {conflictedFiles.length > 0 && <span className="badge badge-rose">{conflictedFiles.length}</span>}
-          </button>
-          <button
-            className={`mode-tab ${activeView === "rebase" ? "active" : ""}`}
-            title="Rebase — Visual interactive rebase (reorder, reword, squash, drop)"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("rebase");
-            }}
-          >
-            <Wand2 size={13} /> Rebase
-          </button>
-          <button
-            className={`mode-tab ${activeView === "orbit" ? "active" : ""}`}
-            title="Orbit — Worktrees, stacked branches, submodules & Git LFS"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("orbit");
-            }}
-          >
-            <Layers size={13} /> Orbit
-          </button>
-          <button
-            className={`mode-tab ${activeView === "explore" ? "active" : ""}`}
-            title="Explore — Git bisect, file timeline, blame & repository search"
-            onClick={() => {
-              if (currentProjectTab.kind === "pr" && activeProjectRoot) {
-                selectProjectTab(activeProjectRoot, { kind: "main" });
-              }
-              setActiveView("explore");
-            }}
-          >
-            <Compass size={13} /> Explore
-          </button>
-        </div>
+        <nav className="mode-tabs view-tabs" aria-label="Views">
+          {VIEWS.map((view, idx) => {
+            const Icon = view.icon;
+            const active = activeView === view.id && currentProjectTab.kind !== "pr";
+            return (
+              <button
+                key={view.id}
+                className={`mode-tab ${active ? "active" : ""}`}
+                title={`${view.title} (${idx + 1})`}
+                aria-label={view.label}
+                aria-current={active ? "page" : undefined}
+                onClick={() => goToView(view.id)}
+              >
+                <Icon size={13} /> <span className="mode-tab-label">{view.label}</span>
+                {view.id === "live" && anyLiveActivity && (
+                  <span className="pr-check-dot" style={{ background: "var(--accent-emerald)" }} />
+                )}
+                {view.id === "staging" && workingTree.length > 0 && (
+                  <span className="badge badge-coral">{workingTree.length}</span>
+                )}
+                {view.id === "conflicts" && conflictedFiles.length > 0 && (
+                  <span className="badge badge-rose">{conflictedFiles.length}</span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
         <form
           className="repo-bar"
           style={{ maxWidth: 300 }}
           onSubmit={(e) => {
             e.preventDefault();
-            selectProject(repoInput);
+            if (repoInput.trim()) selectProject(repoInput.trim());
           }}
         >
           <input
@@ -1645,6 +1734,7 @@ export function App() {
             value={repoInput}
             onChange={(e) => setRepoInput(e.target.value)}
             placeholder="Local repository path..."
+            aria-label="Local repository path"
           />
           <button className="btn btn-primary" type="submit" disabled={loading} title="Open Repository">
             <FolderOpen size={14} />
@@ -1699,25 +1789,25 @@ export function App() {
               <span>Retry v{updateStatus.release.version}</span>
             </button>
           )}
-          <button className="btn" disabled={!summary || loading} onClick={() => summary && void runMutation(() => fetchRemote(summary.rootPath, null))} title="Fetch">
-            <CloudDownload size={14} />
+          <button className="btn" disabled={!summary || loading} onClick={() => void runSync("fetch")} title="Fetch">
+            {syncing === "fetch" ? <RefreshCw size={14} className="spin" /> : <CloudDownload size={14} />}
           </button>
           <button
             className="btn"
             disabled={!summary || loading}
-            onClick={() => summary && void runMutation(() => pullCurrent(summary.rootPath, settings.defaultPullRebase))}
+            onClick={() => void runSync("pull")}
             title={settings.defaultPullRebase ? "Pull (--rebase)" : "Pull"}
           >
-            <ArrowDownToLine size={14} />
+            {syncing === "pull" ? <RefreshCw size={14} className="spin" /> : <ArrowDownToLine size={14} />}
           </button>
-          <button className="btn" disabled={!summary || loading} onClick={() => summary && void runMutation(() => pushCurrent(summary.rootPath, false))} title="Push">
-            <ArrowUpFromLine size={14} />
+          <button className="btn" disabled={!summary || loading} onClick={() => void runSync("push")} title="Push">
+            {syncing === "push" ? <RefreshCw size={14} className="spin" /> : <ArrowUpFromLine size={14} />}
           </button>
           <button className="btn" onClick={() => setExposeOpen(true)} title="Multi-Repo Exposé (Ctrl+Shift+O)">
-            <LayoutGrid size={14} color="#38BDF8" />
+            <LayoutGrid size={14} color="var(--accent-sky)" />
           </button>
           <button className="btn" onClick={() => setTimeMachineOpen(true)} title="Time Machine (Ctrl+Shift+T)">
-            <History size={14} color="#A855F7" />
+            <History size={14} color="var(--accent-violet)" />
           </button>
           <button className="btn" onClick={() => setCloneInitOpen(true)} title="Clone / Init">
             <Plus size={14} />
@@ -1733,7 +1823,7 @@ export function App() {
             }}
             title="Git Doctor"
           >
-            <ShieldCheck size={14} color="#34D399" />
+            <ShieldCheck size={14} color="var(--accent-emerald)" />
           </button>
           <button
             className="btn"
@@ -1745,20 +1835,25 @@ export function App() {
         </div>
       </header>
 
+      <div className={`busy-line ${loading ? "active" : ""}`} aria-hidden="true" />
+
       {activeOperation !== "none" && activeView !== "conflicts" && (
         <div className="op-banner">
           <span>
-            <strong>{activeOperation.toUpperCase()} IN PROGRESS</strong> · {conflictedFiles.length} conflicted file(s)
+            <strong>{OPERATION_NAMES[activeOperation]} in progress.</strong>{" "}
+            {conflictedFiles.length > 0
+              ? `${conflictedFiles.length} file(s) need a decision.`
+              : "All conflicts are resolved. Continue to finish it."}
           </span>
-          <button className="btn btn-primary" style={{ padding: "3px 10px", fontSize: 11 }} onClick={() => setActiveView("conflicts")}>
-            Open Block-Lego Resolver
+          <button className="btn btn-primary" style={{ padding: "3px 10px", fontSize: 11 }} onClick={() => goToView("conflicts")}>
+            Open Conflict Resolver
           </button>
         </div>
       )}
 
       {error && (
-        <div className="error-banner" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>{error}</span>
+        <div className="error-banner" role="alert">
+          <span className="error-text">{error}</span>
           <button className="btn" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => setError(null)}>
             Dismiss
           </button>
@@ -1766,8 +1861,15 @@ export function App() {
       )}
 
       {toast && (
-        <div className={`toast toast-${toast.kind}`}>
-          <span>{toast.message}</span>
+        <div className={`toast toast-${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"}>
+          <span className="error-text">{toast.message}</span>
+          <button
+            className="btn-icon"
+            aria-label="Dismiss message"
+            onClick={() => useAppStore.setState({ toast: null })}
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
 
@@ -1776,7 +1878,7 @@ export function App() {
           <ProjectsSidebar
             onSelectProject={selectProject}
             onSelectTab={selectProjectTab}
-            onRescanWorkspace={() => void rescanWorkspace()}
+            onRescanWorkspace={() => rescanWorkspace()}
           />
         )}
 
@@ -1800,27 +1902,8 @@ export function App() {
                   return true;
                 } catch (err) {
                   setError(String(err));
-                  showToast("error", String(err));
                   return false;
                 }
-              }}
-              onRemoveWorktree={(root, wtPath) => {
-                void removeWorktree(root, wtPath, false)
-                  .then(async (res) => {
-                    appendCommandEvent(res.commandEvent);
-                    showToast("success", res.summary);
-                    await refreshProjectWorktrees(root);
-                    if (
-                      currentProjectTab.kind === "worktree" &&
-                      normalizeProjectKey(currentProjectTab.path) === normalizeProjectKey(wtPath)
-                    ) {
-                      selectProjectTab(root, { kind: "main" });
-                    }
-                  })
-                  .catch((err) => {
-                    setError(String(err));
-                    showToast("error", String(err));
-                  });
               }}
               onOpenTerminal={(targetPath) =>
                 void openExternalApp(targetPath, settings.preferredTerminal)
@@ -1883,15 +1966,15 @@ export function App() {
           onCommit={(msg, body, amend) => runMutation(() => commitChanges(summary!.rootPath, msg, body || null, amend))}
           onAssignFileToLane={async (laneId, filePath) => {
             if (!summary) return;
-            setLanes(await assignFileToLane(summary.rootPath, laneId, filePath));
+            await assignFileToLane(summary.rootPath, laneId, filePath).then(setLanes).catch((err) => setError(String(err)));
           }}
           onUpsertLane={async (lane) => {
             if (!summary) return;
-            setLanes(await upsertStagingLane(summary.rootPath, lane));
+            await upsertStagingLane(summary.rootPath, lane).then(setLanes).catch((err) => setError(String(err)));
           }}
           onDeleteLane={async (laneId) => {
             if (!summary) return;
-            setLanes(await deleteStagingLane(summary.rootPath, laneId));
+            await deleteStagingLane(summary.rootPath, laneId).then(setLanes).catch((err) => setError(String(err)));
           }}
           onCommitLane={(laneId, msg) => runMutation(() => commitLane(summary!.rootPath, laneId, msg, null))}
           onModeChange={setDiffViewMode}
@@ -1906,6 +1989,9 @@ export function App() {
           conflictedFiles={conflictedFiles}
           loading={loading}
           onResolveFile={(fp, text) => runMutation(() => resolveConflictFile(summary.rootPath, fp, text))}
+          onResolveWithSide={(fp, useTheirs) =>
+            runMutation(() => resolveConflictSide(summary.rootPath, fp, useTheirs))
+          }
           onContinueOp={() => runMutation(() => continueActiveOperation(summary.rootPath))}
           onAbortOp={() => runMutation(() => abortActiveOperation(summary.rootPath))}
           onError={setError}
@@ -2026,13 +2112,16 @@ export function App() {
               onChangeSummaryMode={setLiveSummaryMode}
               onSelectBranchFile={(filePath) => {
                 if (!summary || !branchNetSummary) return;
+                const seq = ++branchDiffSeqRef.current;
                 void getRangeFileDiff(
                   summary.rootPath,
                   branchNetSummary.baseOid,
                   branchNetSummary.headOid,
                   filePath
                 )
-                  .then((res) => setBranchFileDiff(res.diff, res.commandEvent))
+                  .then((res) => {
+                    if (branchDiffSeqRef.current === seq) setBranchFileDiff(res.diff, res.commandEvent);
+                  })
                   .catch((err) => setError(String(err)));
               }}
               onSelectCommit={(oid) => {
@@ -2087,7 +2176,7 @@ export function App() {
               commitDetail={commitDetail}
               onRefresh={() => {
                 if (activeProjectRoot) {
-                  void loadRepo(activeProjectRoot, undefined, true);
+                  void loadRepo(summary?.rootPath ?? activeProjectRoot, undefined, true, null, true);
                   void refreshProjectWorktrees(activeProjectRoot);
                   void refreshProjectStacks(activeProjectRoot);
                   void refreshProjectPrs(activeProjectRoot);
@@ -2145,9 +2234,7 @@ export function App() {
               onApplyStash={(ref) =>
                 summary && void runMutation(() => applyStash(summary.rootPath, ref, true))
               }
-              onDropStash={(ref) =>
-                summary && void runMutation(() => dropStash(summary.rootPath, ref))
-              }
+              onDropStash={(ref) => void dropStashWithConfirm(ref)}
               onFetchRemotes={() =>
                 summary && void runMutation(() => fetchRemote(summary.rootPath, null))
               }
@@ -2197,6 +2284,7 @@ export function App() {
                   <Search size={11} color="var(--text-muted)" />
                   <input
                     className="projects-search-input"
+                    aria-label="Filter branches and worktrees"
                     placeholder="Filter branches & worktrees..."
                     value={branchFilter}
                     onChange={(e) => setBranchFilter(e.target.value)}
@@ -2209,10 +2297,11 @@ export function App() {
                   <div
                     className="section-header"
                     style={{ cursor: "pointer" }}
-                    onClick={() => setWorktreesExpanded((v) => !v)}
+                    {...clickable(() => setWorktreesExpanded((v) => !v))}
+                    aria-expanded={Boolean(worktreesExpanded || q)}
                   >
-                    <span>
-                      {worktreesExpanded || q ? "▾" : "▸"} Worktrees ({projectWorktrees.length})
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      {worktreesExpanded || q ? <ChevronDown size={11} /> : <ChevronRight size={11} />} Worktrees ({projectWorktrees.length})
                     </span>
                     {liveWtCount > 0 && (
                       <span className="badge badge-emerald">{liveWtCount} LIVE</span>
@@ -2236,16 +2325,16 @@ export function App() {
                             key={wt.path}
                             className={`list-item ${isSelected ? "active" : ""} ${live ? "live-lit" : ""}`}
                             title={wt.path}
-                            onClick={() =>
+                            {...clickable(() =>
                               selectProjectTab(
                                 activeProjectRoot,
                                 wt.isMain ? { kind: "main" } : { kind: "worktree", path: wt.path }
                               )
-                            }
+                            )}
                           >
                             <span style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden", textOverflow: "ellipsis" }}>
                               {live ? (
-                                <span className="pr-check-dot" style={{ background: "#34d399" }} />
+                                <span className="pr-check-dot" style={{ background: "var(--accent-emerald)" }} />
                               ) : (
                                 <Layers size={11} color={wt.isMain ? "var(--accent-coral)" : "var(--accent-violet)"} />
                               )}
@@ -2297,7 +2386,7 @@ export function App() {
               <div>
                 <div className="section-header">
                   <span>Local Branches ({allBranches.length})</span>
-                  <button className="btn-icon" title="New Branch" onClick={() => setNewBranchOpen((v) => !v)}>
+                  <button className="btn-icon" title="New Branch" aria-label="New Branch" onClick={() => setNewBranchOpen((v) => !v)}>
                     <Plus size={12} />
                   </button>
                 </div>
@@ -2342,14 +2431,14 @@ export function App() {
                             ? `Current branch (${b.name})`
                             : `Click to checkout ${b.name}`
                       }
-                      onClick={() => {
+                      {...clickable(() => {
                         if (b.isHead) return;
                         if (linkedWt && activeProjectRoot) {
                           selectProjectTab(activeProjectRoot, { kind: "worktree", path: linkedWt.path });
                         } else if (summary) {
                           void runMutation(() => checkoutBranch(summary.rootPath, b.name));
                         }
-                      }}
+                      })}
                     >
                       <span style={{ display: "flex", alignItems: "center", gap: 6, overflow: "hidden", textOverflow: "ellipsis" }}>
                         {linkedWt ? (
@@ -2387,20 +2476,31 @@ export function App() {
                             )}
                             <button
                               className="btn-icon"
-                              title={`Merge ${b.name} into HEAD`}
+                              aria-label={`Merge ${b.name}`}
+                              title={`Merge ${b.name} into ${summary?.headRef ?? "HEAD"}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                summary && void runMutation(() => mergeBranch(summary.rootPath, b.name));
+                                void mergeWithConfirm(b.name, summary?.headRef ?? "the current commit", false);
                               }}
                             >
                               <GitMerge size={12} />
                             </button>
                             <button
                               className="btn-icon danger"
+                              aria-label={`Delete branch ${b.name}`}
                               title={`Delete ${b.name}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                summary && void runMutation(() => deleteBranch(summary.rootPath, b.name, false));
+                                if (!summary) return;
+                                void confirmAction({
+                                  title: `Delete branch ${b.name}?`,
+                                  message:
+                                    "Only the local branch is deleted. Git refuses if it has commits that are not merged yet.",
+                                  confirmLabel: "Delete branch",
+                                  danger: true,
+                                }).then((ok) => {
+                                  if (ok) void runMutation(() => deleteBranch(summary.rootPath, b.name, false));
+                                });
                               }}
                             >
                               <Trash2 size={12} />
@@ -2417,7 +2517,7 @@ export function App() {
               <div>
                 <div className="section-header">
                   <span>Stashes ({stashes.length})</span>
-                  <button className="btn-icon" title="Create Stash" onClick={() => setNewStashOpen((v) => !v)}>
+                  <button className="btn-icon" title="Create Stash" aria-label="Create Stash" onClick={() => setNewStashOpen((v) => !v)}>
                     <Plus size={12} />
                   </button>
                 </div>
@@ -2463,7 +2563,7 @@ export function App() {
                         <button
                           className="btn-icon danger"
                           title={`Drop ${s.reference}`}
-                          onClick={() => summary && void runMutation(() => dropStash(summary.rootPath, s.reference))}
+                          onClick={() => void dropStashWithConfirm(s.reference)}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -2476,7 +2576,7 @@ export function App() {
               <div>
                 <div className="section-header">
                   <span>Tags ({summary?.tags.length ?? 0})</span>
-                  <button className="btn-icon" title="Tag selected commit" onClick={() => setNewTagOpen((v) => !v)}>
+                  <button className="btn-icon" title="Tag selected commit" aria-label="Tag selected commit" onClick={() => setNewTagOpen((v) => !v)}>
                     <Plus size={12} />
                   </button>
                 </div>
@@ -2507,7 +2607,7 @@ export function App() {
                   </form>
                 )}
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  {(summary?.tags ?? []).slice(0, 14).map((t) => (
+                  {visibleTags.map((t) => (
                     <div key={t.name} className="list-item">
                       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <Tag size={12} /> {t.name}
@@ -2515,12 +2615,28 @@ export function App() {
                       <button
                         className="btn-icon danger"
                         title={`Delete tag ${t.name}`}
-                        onClick={() => summary && void runMutation(() => deleteTag(summary.rootPath, t.name))}
+                        aria-label={`Delete tag ${t.name}`}
+                        onClick={() => {
+                          if (!summary) return;
+                          void confirmAction({
+                            title: `Delete tag ${t.name}?`,
+                            message: "Only the local tag is deleted. A copy on the remote stays.",
+                            confirmLabel: "Delete tag",
+                            danger: true,
+                          }).then((ok) => {
+                            if (ok) void runMutation(() => deleteTag(summary.rootPath, t.name));
+                          });
+                        }}
                       >
                         <Trash2 size={12} />
                       </button>
                     </div>
                   ))}
+                  {(summary?.tags.length ?? 0) > TAGS_SHOWN && (
+                    <button className="btn btn-sm" onClick={() => setAllTagsShown((v) => !v)}>
+                      {allTagsShown ? "Show fewer tags" : `Show all ${summary?.tags.length} tags`}
+                    </button>
+                  )}
                 </div>
               </div>
             </aside>
@@ -2530,9 +2646,9 @@ export function App() {
           {!zenDiff && (
                 <main className="canvas-pane">
                   <div className="canvas-toolbar">
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <GitBranch size={14} color="#FB923C" />
-                      <strong>Git History</strong>
+                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, minWidth: 0 }}>
+                      <GitBranch size={14} color="var(--accent-coral)" />
+                      <strong style={{ whiteSpace: "nowrap" }}>Git History</strong>
                       <div className="mode-tabs" style={{ padding: 1 }}>
                         {(["macro", "standard", "micro"] as ZoomOrbit[]).map((orbit) => (
                           <button
@@ -2561,17 +2677,18 @@ export function App() {
                         ))}
                       </div>
                       {layout && (
-                        <span className="badge badge-violet">
+                        <span className="badge badge-violet" style={{ whiteSpace: "nowrap" }}>
                           {filteredRows.length} commits
                         </span>
                       )}
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <Search size={13} color="#64748B" />
+                      <Search size={13} color="var(--text-muted)" />
                       <input
                         className="repo-input"
                         style={{ width: 170, padding: "4px 8px", fontSize: 11 }}
+                        aria-label="Filter commits"
                         placeholder="Filter commits..."
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
@@ -2579,6 +2696,7 @@ export function App() {
                       <button
                         className={`btn-icon ${inspectorVisible ? "btn-active" : ""}`}
                         title={inspectorVisible ? "Hide Commit Inspector" : "Show Commit Inspector"}
+                        aria-label={inspectorVisible ? "Hide Commit Inspector" : "Show Commit Inspector"}
                         onClick={toggleInspectorVisible}
                       >
                         <PanelRight size={14} />
@@ -2588,7 +2706,7 @@ export function App() {
 
                   {ghostTargetOid && dryRunPreview && (
                     <div className="ghost-hud">
-                      <Sparkles size={14} color="#A855F7" />
+                      <Sparkles size={14} color="var(--accent-violet)" />
                       <span>
                         Ghost Preview ({dryRunPreview.headRef.slice(0, 12)} →{" "}
                         {dryRunPreview.baseRef.slice(0, 12)}):
@@ -2608,7 +2726,13 @@ export function App() {
                   )}
 
                   <div className="graph-scroll">
-                    {layout ? (
+                    {layout && filteredRows.length === 0 ? (
+                      <div className="diff-empty">
+                        {searchQuery.trim()
+                          ? `No loaded commit matches "${searchQuery.trim()}".`
+                          : "This repository has no commits yet."}
+                      </div>
+                    ) : layout ? (
                       <ConstellationGraph
                         layout={layout}
                         filteredRows={filteredRows}
@@ -2633,11 +2757,11 @@ export function App() {
                       />
                     ) : loading ? (
                       <div style={{ padding: 24, color: "var(--accent-coral)" }}>
-                        Loading repository constellation...
+                        Loading history...
                       </div>
                     ) : (
                       <div style={{ padding: 24, color: "var(--text-muted)" }}>
-                        Open a local repository to render the Living Constellation.
+                        Choose a project on the left, or enter a repository path above, to see its history.
                       </div>
                     )}
                   </div>
@@ -2703,10 +2827,10 @@ export function App() {
                             key={f.path}
                             className={`list-item ${commitFileDiff?.path === f.path ? "active" : ""}`}
                             title="Click to inspect diff · Double-click or right-click for full file"
-                            onClick={() => {
+                            {...clickable(() => {
                               if (!summary) return;
                               inspectCommitFileSafe(summary.rootPath, selectedRow.commit.oid, f.path);
-                            }}
+                            })}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
                               openFullFileModal(selectedRow.commit.oid, f.path);
@@ -2764,16 +2888,16 @@ export function App() {
             {!zenDiff && (
               <div>
                 <div className="section-header">
-                  <span>In-Memory Dry-Run Simulator</span>
-                  <Sparkles size={12} color="#A855F7" />
+                  <span>Merge Preview</span>
+                  <Sparkles size={12} color="var(--accent-violet)" />
                 </div>
                 <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                    <input className="repo-input" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} placeholder="Base ref" />
-                    <input className="repo-input" value={headRef} onChange={(e) => setHeadRef(e.target.value)} placeholder="Merge ref" />
+                    <input className="repo-input" value={baseRef} onChange={(e) => setBaseRef(e.target.value)} placeholder="Base ref" aria-label="Branch to merge into" />
+                    <input className="repo-input" value={headRef} onChange={(e) => setHeadRef(e.target.value)} placeholder="Merge ref" aria-label="Branch to merge" />
                   </div>
                   <button className="btn btn-primary" onClick={() => void handleDryRun()} disabled={!summary || loading}>
-                    <GitMerge size={14} /> Simulate Merge Preview
+                    <GitMerge size={14} /> Preview Merge
                   </button>
                   {dryRunPreview && !ghostTargetOid && (
                     <div style={{ padding: 8, borderRadius: 8, background: "var(--bg-obsidian)", border: "1px solid var(--border-subtle)", fontSize: 12 }}>
@@ -2783,13 +2907,13 @@ export function App() {
                         </div>
                       )}
                       {dryRunPreview.outcome.kind === "conflicts" && (
-                        <div style={{ color: "#FDA4AF" }}>
+                        <div style={{ color: "var(--danger-text)" }}>
                           {dryRunPreview.outcome.conflictedPaths.length} conflicts ({dryRunPreview.durationMs}ms):{" "}
                           <span className="mono">{dryRunPreview.outcome.conflictedPaths.join(", ")}</span>
                         </div>
                       )}
                       {dryRunPreview.outcome.kind === "unsupported" && <div style={{ color: "var(--accent-amber)" }}>{dryRunPreview.outcome.reason}</div>}
-                      {dryRunPreview.outcome.kind === "error" && <div style={{ color: "#FDA4AF" }}>{dryRunPreview.outcome.message}</div>}
+                      {dryRunPreview.outcome.kind === "error" && <div style={{ color: "var(--danger-text)" }}>{dryRunPreview.outcome.message}</div>}
                     </div>
                   )}
                 </div>
@@ -2838,16 +2962,11 @@ export function App() {
           snapshots={snapshots}
           loading={loading}
           onClose={() => setTimeMachineOpen(false)}
-          onCapture={async (label) => {
-            if (!summary) return;
-            const snap = await captureSnapshot(summary.rootPath, label);
-            setSnapshots([snap, ...snapshots]);
-            showToast("success", `Saved snapshot: ${snap.actionLabel}`);
-          }}
+          onCapture={saveCheckpoint}
           onRestore={async (snapshotId) => {
             if (!summary) return;
-            await runMutation(() => restoreSnapshot(summary.rootPath, snapshotId));
-            setTimeMachineOpen(false);
+            const ok = await runMutation(() => restoreSnapshot(summary.rootPath, snapshotId));
+            if (ok) setTimeMachineOpen(false);
           }}
         />
       )}
@@ -2859,45 +2978,12 @@ export function App() {
           defaultParentDir={settings.workspaceFolders[0]?.path ?? settings.workspacePath}
           loading={loading}
           onClose={() => setCloneInitOpen(false)}
-          onClone={async (url, destination) => {
-            setLoading(true);
-            try {
-              const res = await cloneRepo(url, destination);
-              appendCommandEvent(res.commandEvent);
-              showToast("success", res.summary);
-              setCloneInitOpen(false);
-              await loadRepo(destination);
-              scanWorkspaceFolders(useAppStore.getState().settings.workspaceFolders)
-                .then(setReposByFolderId)
-                .catch(() => {});
-            } catch (err) {
-              setError(String(err));
-            } finally {
-              setLoading(false);
-            }
-          }}
-          onInit={async (path) => {
-            setLoading(true);
-            try {
-              const res = await initRepo(path);
-              appendCommandEvent(res.commandEvent);
-              showToast("success", res.summary);
-              setCloneInitOpen(false);
-              await loadRepo(path);
-              scanWorkspaceFolders(useAppStore.getState().settings.workspaceFolders)
-                .then(setReposByFolderId)
-                .catch(() => {});
-            } catch (err) {
-              setError(String(err));
-            } finally {
-              setLoading(false);
-            }
-          }}
+          onClone={(url, destination) => createRepository(() => cloneRepo(url, destination), destination)}
+          onInit={(path) => createRepository(() => initRepo(path), path)}
         />
       )}
 
-      {commitFileCtxMenu &&
-        createPortal(
+      {commitFileCtxMenu && (
           <div
             ref={commitFileCtxRef}
             className="ctx-menu-popup"
@@ -2936,9 +3022,8 @@ export function App() {
             >
               Copy File Path
             </button>
-          </div>,
-          document.body
-        )}
+          </div>
+      )}
 
       {fullFileModal && (
         <FullFileDiffModal
@@ -2952,6 +3037,8 @@ export function App() {
           onClose={() => setFullFileModal(null)}
         />
       )}
+
+      <ConfirmDialog />
     </div>
   );
 }

@@ -217,7 +217,11 @@ pub struct DiffLine {
     pub old_line_no: Option<u32>,
     pub new_line_no: Option<u32>,
     pub content: String,
+    /// Offsets count UTF-16 code units, matching JavaScript string indices.
     pub spans: Vec<WordSpan>,
+    /// The file ends right after this line, without a trailing newline.
+    #[serde(default)]
+    pub no_newline: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -378,6 +382,11 @@ pub enum ConflictSegment {
         base_lines: Option<String>,
         theirs_lines: String,
         trivial_suggestion: Option<String>,
+        /// True when that side removed the block entirely (as opposed to leaving one blank line).
+        #[serde(default)]
+        ours_empty: bool,
+        #[serde(default)]
+        theirs_empty: bool,
     },
 }
 
@@ -387,6 +396,11 @@ pub struct ConflictFileDetail {
     pub path: String,
     pub segments: Vec<ConflictSegment>,
     pub conflict_count: usize,
+    /// False for binary files and "deleted on one side" conflicts, which can only be resolved by
+    /// picking a whole side.
+    pub text_resolvable: bool,
+    pub ours_exists: bool,
+    pub theirs_exists: bool,
     pub ours_blame: Option<ConflictBlameHint>,
     pub theirs_blame: Option<ConflictBlameHint>,
 }
@@ -447,6 +461,8 @@ pub struct WorktreeInfo {
 pub struct StackBranchNode {
     pub name: String,
     pub parent_branch: Option<String>,
+    /// The user linked this parent; otherwise it is only the trunk used for the ahead count.
+    pub parent_linked: bool,
     pub ahead_of_parent: usize,
     pub is_head: bool,
 }

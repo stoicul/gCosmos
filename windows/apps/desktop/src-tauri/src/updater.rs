@@ -430,7 +430,30 @@ enum PreparedUpdate {
     },
 }
 
+/// Only this project's own GitHub release files may be downloaded and run.
+fn validate_release_asset(release: &AvailableRelease) -> Result<(), String> {
+    let prefix = format!("https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/");
+    let from_repo = release
+        .download_url
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(&prefix));
+    if !from_repo || release.download_url.contains("..") {
+        return Err("The update does not come from the gCosmos releases page.".to_string());
+    }
+    let name = &release.asset_name;
+    let plain = !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ' | '+'));
+    if !plain {
+        return Err(format!("The update has an unexpected file name: {name}"));
+    }
+    Ok(())
+}
+
 fn download_and_prepare(release: &AvailableRelease) -> Result<PreparedUpdate, String> {
+    validate_release_asset(release)?;
     let work_dir = std::env::temp_dir().join(format!("gcosmos-update-{}", unique_stamp()));
     fs::create_dir_all(&work_dir).map_err(|e| e.to_string())?;
 
@@ -439,8 +462,14 @@ fn download_and_prepare(release: &AvailableRelease) -> Result<PreparedUpdate, St
         .args([
             "-sS",
             "-L",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "20",
             "--max-time",
-            "180",
+            "600",
             "-H",
             &format!("User-Agent: gCosmos-Windows/{}", updater_app_version()),
             "-o",
@@ -456,9 +485,19 @@ fn download_and_prepare(release: &AvailableRelease) -> Result<PreparedUpdate, St
         .trim()
         .parse()
         .unwrap_or(0);
-    if !(200..=299).contains(&status) {
+    if !status_out.status.success() || !(200..=299).contains(&status) {
+        let _ = fs::remove_dir_all(&work_dir);
         return Err(format!(
-            "Failed to download update asset (HTTP {status})."
+            "Failed to download update asset (HTTP {status}). {}",
+            String::from_utf8_lossy(&status_out.stderr).trim()
+        ));
+    }
+    let received = fs::metadata(&asset_path).map(|m| m.len()).unwrap_or(0);
+    if release.asset_size > 0 && received != release.asset_size {
+        let _ = fs::remove_dir_all(&work_dir);
+        return Err(format!(
+            "The update download is incomplete ({received} of {} bytes). Try again.",
+            release.asset_size
         ));
     }
 
@@ -618,7 +657,9 @@ Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
     };
 
     let script_path = work_dir.join("apply-update.ps1");
-    fs::write(&script_path, script_content).map_err(|e| e.to_string())?;
+    // Windows PowerShell reads scripts as ANSI unless they start with a UTF-8 mark, which breaks
+    // paths under user names with accents.
+    fs::write(&script_path, format!("\u{feff}{script_content}")).map_err(|e| e.to_string())?;
 
     hidden_command("powershell.exe")
         .args([
@@ -700,5 +741,23 @@ mod tests {
             .expect("should select v0.4.0");
         assert_eq!(chosen.version, "0.4.0");
         assert_eq!(chosen.asset_name, "gcosmos-desktop.exe");
+    }
+
+    #[test]
+    fn refuses_updates_from_other_places_or_with_path_names() {
+        let release = |url: &str, name: &str| AvailableRelease {
+            version: "9.0.0".to_string(),
+            tag_name: "v9.0.0".to_string(),
+            release_notes: String::new(),
+            html_url: String::new(),
+            asset_name: name.to_string(),
+            download_url: url.to_string(),
+            asset_size: 1,
+        };
+        let good = "https://github.com/stoicul/gCosmos/releases/download/v9.0.0/gcosmos-desktop.exe";
+        assert!(validate_release_asset(&release(good, "gcosmos-desktop.exe")).is_ok());
+        assert!(validate_release_asset(&release("https://example.com/a.exe", "a.exe")).is_err());
+        assert!(validate_release_asset(&release(good, "..\\a.exe")).is_err());
+        assert!(validate_release_asset(&release(good, "a/b.exe")).is_err());
     }
 }

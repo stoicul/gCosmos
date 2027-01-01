@@ -26,10 +26,18 @@ pub fn discover_repo(path: &Path) -> Result<gix::Repository, GitReadError> {
     Ok(repo)
 }
 
+/// Local branches, remote branches, tags and the ref labels of each commit.
+type CollectedRefs = (
+    Vec<BranchRef>,
+    Vec<BranchRef>,
+    Vec<TagRef>,
+    HashMap<String, Vec<String>>,
+);
+
 fn collect_refs(
     repo: &gix::Repository,
     head_full_name: Option<&str>,
-) -> Result<(Vec<BranchRef>, Vec<BranchRef>, Vec<TagRef>, HashMap<String, Vec<String>>), GitReadError> {
+) -> Result<CollectedRefs, GitReadError> {
     let mut local_branches = Vec::new();
     let mut remote_branches = Vec::new();
     let mut tags = Vec::new();

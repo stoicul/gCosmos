@@ -439,6 +439,14 @@ export async function getConflictFile(
   });
 }
 
+export async function resolveConflictSide(
+  repoPath: string,
+  filePath: string,
+  useTheirs: boolean
+): Promise<MutationResult> {
+  return invoke<MutationResult>("resolve_conflict_side_cmd", { repoPath, filePath, useTheirs });
+}
+
 export async function resolveConflictFile(
   repoPath: string,
   filePath: string,
@@ -847,7 +855,7 @@ export async function openPrWorktree(
 }
 
 export async function updaterAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return "0.4.1";
+  if (!isTauriRuntime()) return "0.4.2";
   return invoke<string>("updater_app_version");
 }
 

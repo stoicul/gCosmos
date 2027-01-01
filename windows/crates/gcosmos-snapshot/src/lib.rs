@@ -1,24 +1,14 @@
 pub mod lanes;
 pub mod time_machine;
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::Utc;
-use gcosmos_core::GitCommandEvent;
-use gcosmos_git_cli::{redact_arg, run_git};
+use gcosmos_git_cli::run_git;
 use thiserror::Error;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-static SNAP_EVENT_ID: AtomicU64 = AtomicU64::new(1);
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub enum SnapshotError {
@@ -61,76 +51,19 @@ pub(crate) fn unique_temp_index(gcosmos_dir: &Path, prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let seq = SNAP_EVENT_ID.fetch_add(1, Ordering::Relaxed);
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     gcosmos_dir.join(format!("{prefix}-{nanos}-{seq}.index"))
 }
 
-pub(crate) fn run_git_with_env(
-    cwd: &Path,
-    args: &[&str],
-    index_file: Option<&Path>,
-    stdin_bytes: Option<&[u8]>,
-) -> Result<(Output, GitCommandEvent), SnapshotError> {
-    let started = Instant::now();
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    if let Some(idx) = index_file {
-        cmd.env("GIT_INDEX_FILE", idx);
+/// Replaces a file in one step, so a crash or full disk never leaves it half written.
+pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("{}-{seq}.tmp", std::process::id()));
+    let written = std::fs::write(&temp, contents).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
-    if stdin_bytes.is_some() {
-        cmd.stdin(Stdio::piped());
-    } else {
-        cmd.stdin(Stdio::null());
-    }
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| SnapshotError::Command(e.to_string()))?;
-
-    if let Some(bytes) = stdin_bytes {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(bytes);
-        }
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| SnapshotError::Command(e.to_string()))?;
-    let duration_ms = started.elapsed().as_millis() as u64;
-    let exit_code = output.status.code().unwrap_or(-1);
-    let seq = SNAP_EVENT_ID.fetch_add(1, Ordering::Relaxed);
-
-    let event = GitCommandEvent {
-        id: format!("snap-{seq}"),
-        program: "git".to_string(),
-        args_redacted: args.iter().map(|a| redact_arg(a)).collect(),
-        cwd: cwd.display().to_string(),
-        duration_ms,
-        exit_code,
-        stdout_preview: String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .chars()
-            .take(300)
-            .collect(),
-        stderr_preview: String::from_utf8_lossy(&output.stderr)
-            .trim()
-            .chars()
-            .take(300)
-            .collect(),
-        timestamp_utc: Utc::now().to_rfc3339(),
-    };
-
-    Ok((output, event))
+    written
 }
 
 #[cfg(test)]
@@ -244,6 +177,44 @@ mod tests {
         assert!(lane_a.files.is_empty());
         assert_eq!(quarantine.files, vec!["debug.log".to_string()]);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_works_over_uncommitted_edits_and_keeps_them_recoverable() {
+        let dir = make_temp_repo("tm_dirty");
+        run_git(&dir, &["config", "core.autocrlf", "false"]).unwrap();
+        fs::write(dir.join("app.txt"), "v1\n").unwrap();
+        stage_files(&dir, &["app.txt".to_string()]).unwrap();
+        create_commit(&dir, "v1", None, false).unwrap();
+        let snap = capture_snapshot(&dir, "at v1").unwrap();
+
+        fs::write(dir.join("app.txt"), "v2\n").unwrap();
+        stage_files(&dir, &["app.txt".to_string()]).unwrap();
+        create_commit(&dir, "v2", None, false).unwrap();
+        fs::write(dir.join("app.txt"), "v2 plus unsaved work\n").unwrap();
+
+        restore_snapshot(&dir, &snap.id).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("app.txt")).unwrap(), "v1\n");
+
+        let safety = list_snapshots(&dir).unwrap().remove(0);
+        restore_snapshot(&dir, &safety.id).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("app.txt")).unwrap(),
+            "v2 plus unsaved work\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn committing_an_unchanged_bucket_explains_why_it_failed() {
+        let dir = make_temp_repo("lane_empty");
+        fs::write(dir.join("a.txt"), "a\n").unwrap();
+        stage_files(&dir, &["a.txt".to_string()]).unwrap();
+        create_commit(&dir, "base", None, false).unwrap();
+        assign_file_to_lane(&dir, Some("lane-a"), "a.txt").unwrap();
+        let err = commit_lane(&dir, "lane-a", "nothing", None).unwrap_err().to_string();
+        assert!(err.contains("nothing to commit"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { ChevronRight, Cloud, GitBranch, Layers, Star, Tag } from "lucide-react";
+import { clickable } from "../../components/a11y";
 import type {
   GraphLayout,
   GraphRow,
@@ -127,6 +128,11 @@ export function ConstellationGraph({
     return { items: list, origToVisIdx: map };
   }, [expandedCapsuleIds, filteredRows, isFiltered, macroCapsules, zoomOrbit]);
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowOids = items.flatMap((it) => (it.kind === "row" ? [it.row.commit.oid] : []));
+  // Tab reaches the list once, the arrow keys move inside it.
+  const tabStopOid = selectedOid && rowOids.includes(selectedOid) ? selectedOid : rowOids[0];
+
   const railWidth = isFiltered
     ? 28
     : Math.max(46, LEFT_PAD * 2 + layout.maxLanes * LANE_WIDTH);
@@ -141,13 +147,27 @@ export function ConstellationGraph({
       <div className="constellation-header-row">
         <span>GRAPH &amp; MESSAGE</span>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ width: 96, textAlign: "right" }}>AUTHOR</span>
+          <span className="graph-col-author" style={{ width: 96, textAlign: "right" }}>AUTHOR</span>
           <span style={{ width: 38, textAlign: "right" }}>AGE</span>
-          <span style={{ width: 56, textAlign: "right" }}>SHA</span>
+          <span className="graph-col-sha" style={{ width: 56, textAlign: "right" }}>SHA</span>
         </div>
       </div>
 
-      <div style={{ position: "relative", minHeight: totalHeight }}>
+      <div
+        ref={listRef}
+        role="listbox"
+        aria-label="Commits"
+        style={{ position: "relative", minHeight: totalHeight }}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          const from = rowOids.indexOf((e.target as HTMLElement).dataset.oid ?? "");
+          const next = from < 0 ? undefined : rowOids[from + (e.key === "ArrowDown" ? 1 : -1)];
+          e.preventDefault();
+          if (!next) return;
+          onSelect(next);
+          listRef.current?.querySelector<HTMLElement>(`[data-oid="${next}"]`)?.focus();
+        }}
+      >
         <svg
           width={railWidth}
           height={totalHeight}
@@ -234,7 +254,7 @@ export function ConstellationGraph({
                   width={12}
                   height={12}
                   rx={4}
-                  fill="#161F33"
+                  fill="var(--bg-elevated)"
                   stroke={color}
                   strokeWidth={2}
                 />
@@ -265,7 +285,7 @@ export function ConstellationGraph({
                     cy={cy}
                     r={8.5}
                     fill="none"
-                    stroke={isGhostTarget ? "#A855F7" : "#FB923C"}
+                    stroke={isGhostTarget ? "#A855F7" : "var(--accent-coral)"}
                     strokeWidth={2}
                     strokeOpacity={0.85}
                   />
@@ -274,7 +294,7 @@ export function ConstellationGraph({
                   cx={cx}
                   cy={cy}
                   r={4.5}
-                  fill={row.commit.parents.length > 1 ? "#090D16" : color}
+                  fill={row.commit.parents.length > 1 ? "var(--bg-obsidian)" : color}
                   stroke={color}
                   strokeWidth={2.2}
                 />
@@ -291,7 +311,7 @@ export function ConstellationGraph({
                 key={c.id}
                 className="graph-row graph-capsule-row"
                 style={{ height: rowHeight, paddingLeft: railWidth + 4 }}
-                onClick={() => onToggleCapsule(c.id)}
+                {...clickable(() => onToggleCapsule(c.id))}
                 title="Click to expand collapsed commits"
               >
                 <span className="badge badge-violet" style={{ marginRight: 8 }}>
@@ -340,7 +360,11 @@ export function ConstellationGraph({
                 e.preventDefault();
                 onGhostDrop(row.commit.oid, refLabel);
               }}
-              onClick={() => onSelect(row.commit.oid)}
+              {...clickable(() => onSelect(row.commit.oid))}
+              role="option"
+              aria-selected={isSelected}
+              tabIndex={row.commit.oid === tabStopOid ? 0 : -1}
+              data-oid={row.commit.oid}
             >
               <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
@@ -391,6 +415,7 @@ export function ConstellationGraph({
 
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
                     <span
+                      className="graph-col-author"
                       style={{
                         color: "var(--text-secondary)",
                         fontSize: 11,
@@ -415,7 +440,7 @@ export function ConstellationGraph({
                       {relativeAge(row.commit.timestampEpoch)}
                     </span>
                     <span
-                      className="mono"
+                      className="mono graph-col-sha"
                       style={{
                         color: "var(--text-muted)",
                         fontSize: 11,

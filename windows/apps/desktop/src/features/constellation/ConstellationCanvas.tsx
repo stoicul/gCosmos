@@ -17,6 +17,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { clickable } from "../../components/a11y";
 import type {
   BranchRef,
   CommitDetail,
@@ -704,7 +705,7 @@ export const ConstellationCanvas: React.FC<{
         const badges: string[] = [];
         if (br.isHead) badges.push("HEAD");
         if (traced.unique.length > 0) badges.push(`+${traced.unique.length}`);
-        if (stackNode?.parentBranch) badges.push(`↑ ${stackNode.parentBranch}`);
+        if (stackNode?.parentLinked && stackNode.parentBranch) badges.push(`↑ ${stackNode.parentBranch}`);
 
         nodes.push({
           id: brId,
@@ -712,7 +713,7 @@ export const ConstellationCanvas: React.FC<{
             type: "branch",
             branch: br,
             aheadCount: traced.unique.length,
-            stackParent: stackNode?.parentBranch ?? null,
+            stackParent: stackNode?.parentLinked ? stackNode.parentBranch : null,
           },
           title: br.name,
           subtitle: br.targetOid.slice(0, 7),
@@ -746,7 +747,7 @@ export const ConstellationCanvas: React.FC<{
 
     // Stacked branch parent -> child links
     for (const st of stacks) {
-      if (!st.parentBranch) continue;
+      if (!st.parentBranch || !st.parentLinked) continue;
       const pId = branchAnchor.get(st.parentBranch);
       const cId = branchAnchor.get(st.name);
       if (!pId || !cId) continue;
@@ -1294,17 +1295,17 @@ export const ConstellationCanvas: React.FC<{
                     title={`${row.commit.shortOid}: ${row.commit.summary} (${row.commit.authorName})`}
                     onMouseEnter={() => setHoveredNodeId(node.id)}
                     onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    aria-label={`Commit ${row.commit.shortOid}: ${row.commit.summary}`}
+                    {...clickable(() => {
                       setSelectedNodeId(node.id);
                       setInspectorOpen(true);
                       onSelectCommit(row.commit.oid);
-                    }}
+                    })}
                   >
                     <span
                       className="constellation-star-dot"
                       style={{
-                        borderColor: isSelected ? "#fff" : node.color,
+                        borderColor: isSelected ? "var(--text-primary)" : node.color,
                         background: row.commit.parents.length > 1 ? "var(--bg-obsidian)" : node.color,
                         boxShadow: node.isHead || isSelected ? `0 0 12px ${node.color}` : undefined,
                       }}
@@ -1331,16 +1332,15 @@ export const ConstellationCanvas: React.FC<{
                     width: node.width,
                     height: node.height,
                     opacity,
-                    borderColor: isSelected ? "#fff" : isHovered ? node.color : node.isLive ? "#34D399" : `${node.color}aa`,
+                    borderColor: isSelected ? "var(--text-primary)" : isHovered ? node.color : node.isLive ? "#34D399" : `${node.color}aa`,
                     boxShadow: isSelected || isHovered || node.isLive ? `0 0 14px ${node.color}44` : undefined,
                   }}
                   onMouseEnter={() => setHoveredNodeId(node.id)}
                   onMouseLeave={() => setHoveredNodeId((prev) => (prev === node.id ? null : prev))}
-                  onClick={(e) => {
-                    e.stopPropagation();
+                  {...clickable(() => {
                     setSelectedNodeId(node.id);
                     setInspectorOpen(true);
-                  }}
+                  })}
                 >
                   <div className="constellation-card-top">
                     <span style={{ color: node.color, display: "inline-flex" }}>{iconForNode(node.kind)}</span>

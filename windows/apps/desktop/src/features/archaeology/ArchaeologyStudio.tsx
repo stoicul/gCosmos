@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bug, FileSearch, Flame, HardDrive, History, ShieldAlert } from "lucide-react";
 import type {
   BisectState,
@@ -42,6 +42,8 @@ export function ArchaeologyStudio({
 }) {
   const [subTab, setSubTab] = useState<ArchTab>("bisect");
 
+  const [busy, setBusy] = useState<string | null>(null);
+
   // Bisect
   const [bisect, setBisect] = useState<BisectState | null>(null);
   const [badRef, setBadRef] = useState("HEAD");
@@ -58,50 +60,110 @@ export function ArchaeologyStudio({
   // Pickaxe & .gitignore
   const [pickaxeQuery, setPickaxeQuery] = useState("");
   const [isRegex, setIsRegex] = useState(false);
-  const [pickaxeHits, setPickaxeHits] = useState<PickaxeHit[]>([]);
+  const [pickaxeHits, setPickaxeHits] = useState<PickaxeHit[] | null>(null);
   const [ignorePath, setIgnorePath] = useState("node_modules/test.js");
   const [ignoreMatch, setIgnoreMatch] = useState<IgnoreRuleMatch | null>(null);
 
   // Bloat Radar
-  const [bloatObjects, setBloatObjects] = useState<BloatObject[]>([]);
+  const [bloatObjects, setBloatObjects] = useState<BloatObject[] | null>(null);
+
+  const repoRef = useRef(repoPath);
+  repoRef.current = repoPath;
+  const scrubRef = useRef(0);
+  const [loadedPath, setLoadedPath] = useState<string | null>(null);
 
   useEffect(() => {
-    void getBisectState(repoPath).then(setBisect).catch(() => {});
+    // Results of the previous repository would be misleading here.
+    scrubRef.current += 1;
+    setBisect(null);
+    setHistory([]);
+    setBlameLines([]);
+    setFileSource("");
+    setLoadedPath(null);
+    setPickaxeHits(null);
+    setIgnoreMatch(null);
+    setBloatObjects(null);
+    getBisectState(repoPath)
+      .then((s) => repoRef.current === repoPath && setBisect(s))
+      .catch(() => {});
+    if (subTab === "bloat") loadBloat();
   }, [repoPath]);
 
-  const loadTimeline = async () => {
+  /** Runs one request, shows it as busy and drops the answer when the repository has changed. */
+  const track = async <T,>(name: string, work: Promise<T>, apply: (value: T) => void) => {
+    setBusy(name);
     try {
-      const [hist, blame] = await Promise.all([
-        getFileHistory(repoPath, filePath.trim(), 60),
-        blameFile(repoPath, filePath.trim()).catch(() => []),
-      ]);
-      setHistory(hist);
-      setBlameLines(blame);
-      setSliderIdx(0);
-      if (hist[0]) {
-        const src = await readFileAtCommit(repoPath, hist[0].oid, filePath.trim());
-        setFileSource(src);
-      } else {
-        setFileSource("");
-      }
+      const value = await work;
+      if (repoRef.current === repoPath) apply(value);
     } catch (e) {
-      onError(String(e));
+      if (repoRef.current === repoPath) onError(String(e));
+    } finally {
+      setBusy((cur) => (cur === name ? null : cur));
     }
+  };
+
+  const loadBloat = () => void track("bloat", analyzeRepoBloat(repoPath, 20), setBloatObjects);
+
+  const runBisect = (action: Promise<{ summary: string }>) =>
+    track(
+      "bisect",
+      action.then(async (r) => {
+        await onAfterMutation(r.summary);
+        return getBisectState(repoPath);
+      }),
+      setBisect
+    );
+
+  const runPickaxe = () => {
+    const query = pickaxeQuery.trim();
+    if (query) void track("pickaxe", pickaxeSearch(repoPath, query, isRegex), setPickaxeHits);
+  };
+
+  const checkIgnore = () => {
+    const path = ignorePath.trim();
+    if (path) void track("ignore", debugGitignore(repoPath, path), setIgnoreMatch);
+  };
+
+  const loadTimeline = async () => {
+    const path = filePath.trim();
+    if (!path) return;
+    const request = ++scrubRef.current;
+    await track(
+      "timeline",
+      (async () => {
+        const [hist, blame] = await Promise.all([
+          getFileHistory(repoPath, path, 60),
+          blameFile(repoPath, path).catch(() => []),
+        ]);
+        const src = hist[0] ? await readFileAtCommit(repoPath, hist[0].oid, path) : "";
+        return { hist, blame, src };
+      })(),
+      ({ hist, blame, src }) => {
+        if (request !== scrubRef.current) return;
+        setHistory(hist);
+        setBlameLines(blame);
+        setSliderIdx(0);
+        setFileSource(src);
+        setLoadedPath(path);
+      }
+    );
   };
 
   const scrubHistory = async (idx: number) => {
     setSliderIdx(idx);
     const entry = history[idx];
-    if (!entry) return;
+    if (!entry || !loadedPath) return;
+    // Dragging the slider starts many reads; only the newest one may show its result.
+    const request = ++scrubRef.current;
     try {
-      const src = await readFileAtCommit(repoPath, entry.oid, filePath.trim());
-      setFileSource(src);
+      const src = await readFileAtCommit(repoPath, entry.oid, loadedPath);
+      if (request === scrubRef.current) setFileSource(src);
     } catch (e) {
-      onError(String(e));
+      if (request === scrubRef.current) onError(String(e));
     }
   };
 
-  const maxBloat = bloatObjects[0]?.sizeBytes || 1;
+  const maxBloat = bloatObjects?.[0]?.sizeBytes || 1;
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, padding: 12, gap: 10 }}>
@@ -119,7 +181,7 @@ export function ArchaeologyStudio({
           className={`mode-tab ${subTab === "bloat" ? "active" : ""}`}
           onClick={() => {
             setSubTab("bloat");
-            void analyzeRepoBloat(repoPath, 20).then(setBloatObjects).catch((e) => onError(String(e)));
+            if (!bloatObjects) loadBloat();
           }}
         >
           <HardDrive size={13} /> Repo Bloat Radar
@@ -137,19 +199,12 @@ export function ArchaeologyStudio({
 
           {!bisect?.active ? (
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <input className="repo-input" style={{ width: 180 }} value={badRef} onChange={(e) => setBadRef(e.target.value)} placeholder="Known Bad ref" />
-              <input className="repo-input" style={{ width: 180 }} value={goodRef} onChange={(e) => setGoodRef(e.target.value)} placeholder="Known Good ref" />
+              <input className="repo-input" style={{ width: 180 }} value={badRef} onChange={(e) => setBadRef(e.target.value)} aria-label="Known bad commit" placeholder="Known Bad ref" />
+              <input className="repo-input" style={{ width: 180 }} value={goodRef} onChange={(e) => setGoodRef(e.target.value)} aria-label="Known good commit" placeholder="Known Good ref" />
               <button
                 className="btn btn-primary"
-                disabled={loading}
-                onClick={() =>
-                  void bisectStart(repoPath, badRef.trim(), goodRef.trim())
-                    .then(async (r) => {
-                      await onAfterMutation(r.summary);
-                      setBisect(await getBisectState(repoPath));
-                    })
-                    .catch((e) => onError(String(e)))
-                }
+                disabled={loading || busy === "bisect" || !badRef.trim() || !goodRef.trim()}
+                onClick={() => void runBisect(bisectStart(repoPath, badRef.trim(), goodRef.trim()))}
               >
                 Start Bisect
               </button>
@@ -158,47 +213,31 @@ export function ArchaeologyStudio({
             <div style={{ display: "flex", gap: 8 }}>
               <button
                 className="btn"
-                style={{ borderColor: "#34D399", color: "#34D399" }}
-                onClick={() =>
-                  void bisectMark(repoPath, "good").then(async (r) => {
-                    await onAfterMutation(r.summary);
-                    setBisect(await getBisectState(repoPath));
-                  })
-                }
+                style={{ borderColor: "var(--accent-emerald)", color: "var(--accent-emerald)" }}
+                disabled={loading || busy === "bisect"}
+                onClick={() => void runBisect(bisectMark(repoPath, "good"))}
               >
                 Mark Good
               </button>
               <button
                 className="btn"
-                style={{ borderColor: "#F43F5E", color: "#FDA4AF" }}
-                onClick={() =>
-                  void bisectMark(repoPath, "bad").then(async (r) => {
-                    await onAfterMutation(r.summary);
-                    setBisect(await getBisectState(repoPath));
-                  })
-                }
+                style={{ borderColor: "var(--accent-rose)", color: "var(--danger-text)" }}
+                disabled={loading || busy === "bisect"}
+                onClick={() => void runBisect(bisectMark(repoPath, "bad"))}
               >
                 Mark Bad
               </button>
               <button
                 className="btn"
-                onClick={() =>
-                  void bisectMark(repoPath, "skip").then(async (r) => {
-                    await onAfterMutation(r.summary);
-                    setBisect(await getBisectState(repoPath));
-                  })
-                }
+                disabled={loading || busy === "bisect"}
+                onClick={() => void runBisect(bisectMark(repoPath, "skip"))}
               >
                 Skip Commit
               </button>
               <button
                 className="btn btn-primary"
-                onClick={() =>
-                  void bisectReset(repoPath).then(async (r) => {
-                    await onAfterMutation(r.summary);
-                    setBisect(await getBisectState(repoPath));
-                  })
-                }
+                disabled={loading || busy === "bisect"}
+                onClick={() => void runBisect(bisectReset(repoPath))}
               >
                 Reset / Exit Bisect
               </button>
@@ -222,9 +261,9 @@ export function ArchaeologyStudio({
       {subTab === "timeline" && (
         <div className="card" style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input className="repo-input" value={filePath} onChange={(e) => setFilePath(e.target.value)} placeholder="Relative path (e.g. src/main.rs)" />
-            <button className="btn btn-primary" onClick={() => void loadTimeline()}>
-              Load Timeline
+            <input className="repo-input" value={filePath} onChange={(e) => setFilePath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void loadTimeline()} aria-label="File path in the repository" placeholder="Relative path (e.g. src/main.rs)" />
+            <button className="btn btn-primary" disabled={busy === "timeline" || !filePath.trim()} onClick={() => void loadTimeline()}>
+              {busy === "timeline" ? "Loading..." : "Load Timeline"}
             </button>
             <button className={`btn ${showBlame ? "btn-active" : ""}`} onClick={() => setShowBlame((v) => !v)}>
               <Flame size={13} /> {showBlame ? "Time-Slider" : "Blame Heatmap"}
@@ -235,6 +274,7 @@ export function ArchaeologyStudio({
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <input
                 type="range"
+                aria-label="Version of the file, newest first"
                 min={0}
                 max={history.length - 1}
                 value={sliderIdx}
@@ -254,7 +294,11 @@ export function ArchaeologyStudio({
 
           <div style={{ flex: 1, overflow: "auto", background: "var(--bg-obsidian)", borderRadius: 8, padding: 10 }}>
             {showBlame ? (
-              blameLines.map((b) => (
+              blameLines.length === 0 ? (
+                <div className="muted-empty">
+                  {loadedPath ? "No blame information for this file." : "Enter a file path and click Load Timeline."}
+                </div>
+              ) : blameLines.map((b) => (
                 <div key={b.lineNo} style={{ display: "grid", gridTemplateColumns: "38px 70px 110px 1fr", gap: 8, fontSize: 12, lineHeight: 1.5 }} className="mono">
                   <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{b.lineNo}</span>
                   <span style={{ color: "var(--accent-coral)" }}>{b.shortOid}</span>
@@ -264,7 +308,12 @@ export function ArchaeologyStudio({
               ))
             ) : (
               <pre className="mono" style={{ margin: 0, fontSize: 12, whiteSpace: "pre" }}>
-                {fileSource || "Enter a file path and click Load Timeline."}
+                {fileSource ||
+                  (loadedPath === null
+                    ? "Enter a file path and click Load Timeline."
+                    : history.length === 0
+                      ? `No commits found that touch ${loadedPath}.`
+                      : "The file is empty in this version.")}
               </pre>
             )}
           </div>
@@ -283,24 +332,27 @@ export function ArchaeologyStudio({
                 placeholder="Symbol or string added/removed..."
                 value={pickaxeQuery}
                 onChange={(e) => setPickaxeQuery(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && runPickaxe()}
+                aria-label="Text to search in history"
               />
               <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11 }}>
                 <input type="checkbox" checked={isRegex} onChange={(e) => setIsRegex(e.target.checked)} /> Regex
               </label>
               <button
                 className="btn btn-primary"
-                disabled={!pickaxeQuery.trim()}
-                onClick={() =>
-                  void pickaxeSearch(repoPath, pickaxeQuery.trim(), isRegex)
-                    .then(setPickaxeHits)
-                    .catch((e) => onError(String(e)))
-                }
+                disabled={!pickaxeQuery.trim() || busy === "pickaxe"}
+                onClick={runPickaxe}
               >
-                Search
+                {busy === "pickaxe" ? "Searching..." : "Search"}
               </button>
             </div>
             <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-              {pickaxeHits.map((h) => (
+              {pickaxeHits === null ? (
+                <div className="muted-empty">Finds the commits that added or removed this text.</div>
+              ) : pickaxeHits.length === 0 ? (
+                <div className="muted-empty">No commit added or removed this text.</div>
+              ) : null}
+              {pickaxeHits?.map((h) => (
                 <div key={h.oid} className="list-item" style={{ background: "var(--bg-obsidian)" }}>
                   <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{h.summary}</span>
                   <span className="badge badge-coral mono">{h.shortOid}</span>
@@ -318,15 +370,14 @@ export function ArchaeologyStudio({
                 className="repo-input"
                 value={ignorePath}
                 onChange={(e) => setIgnorePath(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && checkIgnore()}
+                aria-label="Path to test against .gitignore"
                 placeholder="Path to test..."
               />
               <button
                 className="btn btn-primary"
-                onClick={() =>
-                  void debugGitignore(repoPath, ignorePath.trim())
-                    .then(setIgnoreMatch)
-                    .catch((e) => onError(String(e)))
-                }
+                disabled={!ignorePath.trim() || busy === "ignore"}
+                onClick={checkIgnore}
               >
                 Check
               </button>
@@ -355,7 +406,14 @@ export function ArchaeologyStudio({
           <div className="section-header" style={{ marginBottom: 0 }}>
             <span>Repo Bloat Radar (Largest Historical Objects)</span>
           </div>
-          {bloatObjects.map((obj) => (
+          {bloatObjects === null ? (
+            <div className="muted-empty">
+              {busy === "bloat" ? "Measuring every object in the history..." : "No results yet."}
+            </div>
+          ) : bloatObjects.length === 0 ? (
+            <div className="muted-empty">This repository has no stored objects yet.</div>
+          ) : null}
+          {bloatObjects?.map((obj) => (
             <div key={obj.oid} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
                 <span className="mono">{obj.path}</span>
@@ -366,7 +424,7 @@ export function ArchaeologyStudio({
                   style={{
                     height: "100%",
                     width: `${Math.max(4, Math.round((obj.sizeBytes / maxBloat) * 100))}%`,
-                    background: "linear-gradient(90deg, #FB923C, #A855F7)",
+                    background: "linear-gradient(90deg, var(--accent-coral), var(--accent-violet))",
                   }}
                 />
               </div>

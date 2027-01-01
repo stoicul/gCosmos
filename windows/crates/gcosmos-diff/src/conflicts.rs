@@ -9,13 +9,14 @@ fn normalize_ws_for_compare(s: &str) -> String {
         .to_string()
 }
 
+/// A lone `=======` is ordinary text (Markdown and RST headings), so only the unmistakable
+/// markers count.
 pub fn contains_conflict_markers(text: &str) -> bool {
     text.lines().any(|line| {
-        let trimmed = line.trim_end_matches('\r');
-        trimmed.starts_with("<<<<<<<")
-            || trimmed == "======="
-            || trimmed.starts_with(">>>>>>>")
-            || trimmed.starts_with("|||||||")
+        ["<<<<<<<", ">>>>>>>", "|||||||"].iter().any(|marker| {
+            line.strip_prefix(marker)
+                .is_some_and(|rest| rest.trim_end_matches('\r').is_empty() || rest.starts_with(' '))
+        })
     })
 }
 
@@ -48,6 +49,7 @@ pub fn parse_conflict_segments(text: &str) -> Vec<ConflictSegment> {
     let mut clean_buf: Vec<String> = Vec::new();
     let mut state = State::Clean;
     let mut conflict_idx = 0usize;
+    let mut open_conflict: Vec<String> = Vec::new();
 
     let flush_clean = |buf: &mut Vec<String>, segs: &mut Vec<ConflictSegment>| {
         if !buf.is_empty() {
@@ -60,6 +62,9 @@ pub fn parse_conflict_segments(text: &str) -> Vec<ConflictSegment> {
 
     for (line_idx, raw_line) in text.split('\n').enumerate() {
         let line = raw_line.trim_end_matches('\r');
+        if !matches!(state, State::Clean) || line.starts_with("<<<<<<<") {
+            open_conflict.push(line.to_string());
+        }
         match &mut state {
             State::Clean => {
                 if let Some(label) = line.strip_prefix("<<<<<<<") {
@@ -135,6 +140,7 @@ pub fn parse_conflict_segments(text: &str) -> Vec<ConflictSegment> {
                         };
 
                     conflict_idx += 1;
+                    open_conflict.clear();
                     segments.push(ConflictSegment::Conflict {
                         id: format!("conflict-{conflict_idx}"),
                         start_line: *start_line,
@@ -144,6 +150,8 @@ pub fn parse_conflict_segments(text: &str) -> Vec<ConflictSegment> {
                         base_lines: base_text,
                         theirs_lines: theirs_text,
                         trivial_suggestion,
+                        ours_empty: ours.is_empty(),
+                        theirs_empty: theirs.is_empty(),
                     });
                     state = State::Clean;
                 } else {
@@ -153,6 +161,8 @@ pub fn parse_conflict_segments(text: &str) -> Vec<ConflictSegment> {
         }
     }
 
+    // An unterminated conflict is kept as plain text so nothing disappears from the file.
+    clean_buf.append(&mut open_conflict);
     flush_clean(&mut clean_buf, &mut segments);
     segments
 }
@@ -221,5 +231,28 @@ let x = 1;
         }
         assert!(contains_conflict_markers(input));
         assert!(!contains_conflict_markers("let x = 1;\n"));
+    }
+
+    #[test]
+    fn keeps_unterminated_conflicts_and_accepts_heading_underlines() {
+        let input = "a\n<<<<<<< HEAD\nb\n=======\nc";
+        let kept: Vec<String> = parse_conflict_segments(input)
+            .into_iter()
+            .map(|seg| match seg {
+                ConflictSegment::Clean { text } => text,
+                other => panic!("expected clean text, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(kept.join("\n"), input);
+        assert!(!contains_conflict_markers("Title\n=======\ntext\n"));
+    }
+
+    #[test]
+    fn marks_sides_that_deleted_the_block() {
+        let segs = parse_conflict_segments("<<<<<<< a\n=======\n\n>>>>>>> b");
+        assert!(matches!(
+            &segs[0],
+            ConflictSegment::Conflict { ours_empty: true, theirs_empty: false, .. }
+        ));
     }
 }

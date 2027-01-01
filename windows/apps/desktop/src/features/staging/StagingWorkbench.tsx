@@ -2,10 +2,29 @@ import { useState } from "react";
 import { Check, Minus, Plus, RotateCcw, Send, Shield, Trash2 } from "lucide-react";
 import type { FileDiff, ImageDiffData, StagingLane, WorkingTreeFile } from "../../bridge/types";
 import type { DiffViewMode } from "../../stores/appStore";
+import { clickable } from "../../components/a11y";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { DiffViewer } from "../diff/DiffViewer";
 import { ImageDiffViewer } from "../diff/ImageDiffViewer";
 
 const CONVENTIONAL_PREFIXES = ["feat:", "fix:", "refactor:", "docs:", "chore:"];
+const STATUS_BADGE: Record<string, [string, string]> = {
+  added: ["A", "badge-emerald"],
+  untracked: ["U", "badge-emerald"],
+  deleted: ["D", "badge-rose"],
+  renamed: ["R", "badge-violet"],
+  conflicted: ["!", "badge-rose"],
+};
+
+function StatusBadge({ status }: { status: string }) {
+  const [letter, cls] = STATUS_BADGE[status] ?? ["M", "badge-coral"];
+  return (
+    <span className={`badge ${cls}`} title={status} aria-label={status}>
+      {letter}
+    </span>
+  );
+}
+
 const BUCKET_COLORS = ["#FB923C", "#A855F7", "#38BDF8", "#34D399"];
 
 export function StagingWorkbench({
@@ -85,13 +104,41 @@ export function StagingWorkbench({
     }
   };
 
+  const nextBucketName = () => {
+    const used = new Set(lanes.map((l) => l.name));
+    for (let i = 0; ; i++) {
+      const name = `Bucket ${i < 26 ? String.fromCharCode(65 + i) : i + 1}`;
+      if (!used.has(name)) return name;
+    }
+  };
+
+  const discard = async (file: WorkingTreeFile) => {
+    const isNew = file.status === "untracked";
+    const ok = await confirmAction({
+      title: isNew ? "Delete this new file?" : "Discard these changes?",
+      message: `${file.path} ${
+        isNew ? "is removed from your folder" : "goes back to its last staged or committed version"
+      }. A snapshot is saved first, so you can get it back from Time Machine.`,
+      confirmLabel: isNew ? "Delete file" : "Discard changes",
+      danger: true,
+    });
+    if (ok) onDiscardFile(file);
+  };
+
+  const commitOnCtrlEnter = (e: React.KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      void submitCommit();
+    }
+  };
+
   const addBucket = () => {
     const bucketNum = lanes.filter((l) => l.kind === "bucket").length + 1;
     const id = `lane-${Date.now()}`;
     const color = BUCKET_COLORS[(bucketNum - 1) % BUCKET_COLORS.length];
     void onUpsertLane({
       id,
-      name: `Bucket ${String.fromCharCode(64 + bucketNum)}`,
+      name: nextBucketName(),
       kind: "bucket",
       color,
       draftSummary: "",
@@ -134,24 +181,13 @@ export function StagingWorkbench({
                       className={`list-item ${active ? "active" : ""}`}
                       draggable
                       onDragStart={(e) => e.dataTransfer.setData("text/gcosmos-file", file.path)}
-                      onClick={() => onSelectFile(file)}
+                      {...clickable(() => onSelectFile(file))}
                     >
-                      <span className="mono file-label" title={`${file.path} (drag to a Commit Bucket or Quarantine)`}>
+                      <StatusBadge status={file.status} />
+                      <span className="mono file-label" style={{ flex: 1 }} title={`${file.path} (drag to a Commit Bucket or Quarantine)`}>
                         {file.path}
                       </span>
                       <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        {assignedLane && (
-                          <span
-                            className="badge"
-                            style={{
-                              borderColor: assignedLane.color,
-                              color: assignedLane.color,
-                              background: "rgba(15, 23, 42, 0.75)",
-                            }}
-                          >
-                            {assignedLane.kind === "quarantine" ? "Shielded" : assignedLane.name}
-                          </span>
-                        )}
                         <select
                           className="lane-select"
                           value={assignedLane?.id ?? ""}
@@ -160,6 +196,12 @@ export function StagingWorkbench({
                             const val = e.target.value || null;
                             void onAssignFileToLane(val, file.path);
                           }}
+                          style={
+                            assignedLane
+                              ? { borderColor: assignedLane.color, color: "var(--text-primary)" }
+                              : undefined
+                          }
+                          aria-label={`Lane for ${file.path}`}
                           title="Assign file to Commit Bucket or Quarantine"
                         >
                           <option value="">Lane...</option>
@@ -171,6 +213,8 @@ export function StagingWorkbench({
                         </select>
                         <button
                           className="btn-icon"
+                          disabled={loading}
+                          aria-label={`Stage ${file.path}`}
                           title="Stage file"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -181,10 +225,12 @@ export function StagingWorkbench({
                         </button>
                         <button
                           className="btn-icon danger"
-                          title="Discard changes (auto-snapshotted in Time Machine)"
+                          disabled={loading}
+                          aria-label={`Discard changes in ${file.path}`}
+                          title="Discard changes (a snapshot is saved in Time Machine)"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDiscardFile(file);
+                            void discard(file);
                           }}
                         >
                           <RotateCcw size={12} />
@@ -223,15 +269,17 @@ export function StagingWorkbench({
                     <div
                       key={`s-${file.path}`}
                       className={`list-item ${active ? "active" : ""}`}
-                      onClick={() => onSelectFile(file)}
+                      {...clickable(() => onSelectFile(file))}
                     >
-                      <span className="mono file-label" title={file.path}>
+                      <StatusBadge status={file.status} />
+                      <span className="mono file-label" style={{ flex: 1 }} title={file.path}>
                         {file.path}
                       </span>
                       <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        <span className="badge badge-emerald">{file.status}</span>
                         <button
                           className="btn-icon"
+                          disabled={loading}
+                          aria-label={`Unstage ${file.path}`}
                           title="Unstage file"
                           onClick={(e) => {
                             e.stopPropagation();
@@ -290,12 +338,8 @@ export function StagingWorkbench({
               placeholder="Commit summary (Ctrl+Enter to commit)..."
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.ctrlKey && e.key === "Enter") {
-                  e.preventDefault();
-                  void submitCommit();
-                }
-              }}
+              onKeyDown={commitOnCtrlEnter}
+              aria-label="Commit summary"
             />
 
             <textarea
@@ -305,6 +349,8 @@ export function StagingWorkbench({
               placeholder="Optional extended description..."
               value={body}
               onChange={(e) => setBody(e.target.value)}
+              onKeyDown={commitOnCtrlEnter}
+              aria-label="Commit description"
             />
 
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -320,6 +366,13 @@ export function StagingWorkbench({
               <button
                 className="btn btn-primary"
                 disabled={!canCommit}
+                title={
+                  !canCommit && !loading
+                    ? summary.trim().length === 0
+                      ? "Write a commit summary first"
+                      : "Stage at least one file first"
+                    : undefined
+                }
                 onClick={() => void submitCommit()}
               >
                 {amend ? <Check size={14} /> : <Send size={14} />}
@@ -399,6 +452,7 @@ export function StagingWorkbench({
                             <button
                               className="chip-x"
                               title="Remove from lane"
+                              aria-label={`Remove ${fp} from ${lane.name}`}
                               onClick={() => void onAssignFileToLane(null, fp)}
                             >
                               ×
@@ -442,7 +496,11 @@ export function StagingWorkbench({
           </div>
         )}
 
-        {activeImage ? (
+        {selectedFile?.path.endsWith("/") && !activeDiff && !activeImage ? (
+          <div className="diff-empty">
+            This is a new folder that Git does not track yet. Stage it to add every file inside.
+          </div>
+        ) : activeImage ? (
           <ImageDiffViewer image={activeImage} />
         ) : (
           <DiffViewer

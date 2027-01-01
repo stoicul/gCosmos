@@ -173,8 +173,14 @@ pub fn list_worktrees(repo_path: &Path) -> Result<(Vec<WorktreeInfo>, GitCommand
         &mut cur_prunable,
     );
 
-    for wt in worktrees.iter_mut().take(20) {
-        enrich_worktree_live_activity(wt);
+    // Each worktree needs two Git calls; run a few at a time so polling stays responsive.
+    let shown = worktrees.len().min(20);
+    for group in worktrees[..shown].chunks_mut(4) {
+        std::thread::scope(|scope| {
+            for wt in group {
+                scope.spawn(|| enrich_worktree_live_activity(wt));
+            }
+        });
     }
 
     Ok((worktrees, ev))
@@ -278,6 +284,7 @@ pub fn detect_branch_stacks(
     for (name, is_head) in &branches {
         let configured_parent =
             read_git_config_value(repo_path, &format!("branch.{name}.gcosmos-parent"));
+        let parent_linked = configured_parent.is_some();
         let parent_branch = configured_parent.or_else(|| {
             trunk
                 .as_ref()
@@ -299,6 +306,7 @@ pub fn detect_branch_stacks(
         nodes.push(StackBranchNode {
             name: name.clone(),
             parent_branch,
+            parent_linked,
             ahead_of_parent,
             is_head: *is_head,
         });
@@ -322,8 +330,16 @@ pub fn restack_cascade(
 
     let (nodes, ev) = detect_branch_stacks(repo_path)?;
     let mut by_parent: HashMap<String, Vec<String>> = HashMap::new();
+    let mut original_tips: HashMap<String, String> = HashMap::new();
+    // Only branches the user linked belong to a stack. Unlinked branches merely compare with the
+    // trunk and must never have their history rewritten here.
     for n in &nodes {
-        if let Some(ref p) = n.parent_branch {
+        let tip_ref = format!("refs/heads/{}", n.name);
+        if let Ok((tip, _)) = run_git(repo_path, &["rev-parse", "--verify", &tip_ref]) {
+            let oid = String::from_utf8_lossy(&tip.stdout).trim().to_string();
+            original_tips.insert(n.name.clone(), oid);
+        }
+        if let Some(p) = n.parent_branch.as_ref().filter(|_| n.parent_linked) {
             by_parent.entry(p.clone()).or_default().push(n.name.clone());
         }
     }
@@ -332,6 +348,16 @@ pub fn restack_cascade(
         .ok()
         .filter(|(o, _)| o.status.success())
         .map(|(o, _)| String::from_utf8_lossy(&o.stdout).trim().to_string());
+
+    if !by_parent.contains_key(root_branch) {
+        return Err(GitCliError::CommandFailed {
+            command: "restack-cascade".to_string(),
+            exit_code: 1,
+            stderr: format!(
+                "No branch is linked to '{root_branch}' yet. Pick a parent for the branches you want to restack first."
+            ),
+        });
+    }
 
     // BFS order from root_branch through all child stack branches.
     let mut queue = vec![root_branch.to_string()];
@@ -346,7 +372,17 @@ pub fn restack_cascade(
         }
         if let Some(children) = by_parent.get(&parent) {
             for child in children {
-                let (rb_out, rb_ev) = run_git(repo_path, &["rebase", &parent, child])?;
+                // Replay only the child's own commits: after its parent was rewritten, the parent's
+                // old commits are still part of the child and would be applied a second time.
+                let old_parent = original_tips.get(&parent).filter(|tip| {
+                    run_git(repo_path, &["merge-base", "--is-ancestor", tip, child])
+                        .is_ok_and(|(o, _)| o.status.success())
+                });
+                let args: Vec<&str> = match old_parent {
+                    Some(tip) => vec!["rebase", "--onto", &parent, tip, child],
+                    None => vec!["rebase", &parent, child],
+                };
+                let (rb_out, rb_ev) = run_git(repo_path, &args)?;
                 last_ev = rb_ev;
                 if !rb_out.status.success() {
                     return ensure_success(
@@ -362,7 +398,7 @@ pub fn restack_cascade(
     }
 
     if let Some(orig) = orig_branch {
-        let _ = run_git(repo_path, &["checkout", &orig]);
+        let _ = run_git(repo_path, &["checkout", &orig, "--"]);
     }
 
     Ok(MutationResult {
@@ -726,6 +762,9 @@ mod tests {
         create_commit(&dir, "feat: api", None, false).unwrap();
         set_stack_parent(&dir, "feat/api", Some("main")).unwrap();
 
+        // Never linked to anything, so restacking must leave it alone.
+        create_branch(&dir, "experiment", Some("main"), false).unwrap();
+
         create_branch(&dir, "feat/ui", None, true).unwrap();
         fs::write(dir.join("ui.txt"), "ui v1\n").unwrap();
         stage_files(&dir, &["ui.txt".to_string()]).unwrap();
@@ -746,6 +785,22 @@ mod tests {
 
         let (stacks, _) = detect_branch_stacks(&dir).unwrap();
         assert!(stacks.iter().any(|s| s.name == "feat/ui" && s.parent_branch.as_deref() == Some("feat/api")));
+
+        // Advance the trunk and restack the whole chain.
+        run_git(&dir, &["checkout", "main"]).unwrap();
+        fs::write(dir.join("trunk.txt"), "t\n").unwrap();
+        stage_files(&dir, &["trunk.txt".to_string()]).unwrap();
+        create_commit(&dir, "trunk moves", None, false).unwrap();
+        restack_cascade(&dir, "main").unwrap();
+
+        let count = |range: &str| {
+            let (o, _) = run_git(&dir, &["rev-list", "--count", range]).unwrap();
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        assert_eq!(count("main..feat/ui"), "3");
+        assert_eq!(count("feat/api..feat/ui"), "1");
+        assert_eq!(count("experiment..main"), "1");
+        assert!(restack_cascade(&dir, "experiment").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

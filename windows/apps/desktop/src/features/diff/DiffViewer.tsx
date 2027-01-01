@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Columns2, Maximize2, Minimize2, Rows2 } from "lucide-react";
 import type { DiffHunk, DiffLine, FileDiff } from "../../bridge/types";
 import type { DiffViewMode } from "../../stores/appStore";
+import { clickable } from "../../components/a11y";
 import { tokenizeCodeLine } from "./syntaxHighlight";
 
 function highlightTokenWithSearch(
@@ -74,16 +75,20 @@ export function renderDiffLineContent(line: DiffLine, searchQuery = "") {
   if (!line.spans || line.spans.length === 0) {
     return renderSyntaxText(clean, false, line.kind, needle);
   }
-  // Note: Rust span byte offsets match UTF-8; use TextEncoder/slice fallback safely via ASCII/JS string when matching lengths.
-  const encoder = new TextEncoder();
-  if (encoder.encode(clean).length === clean.length) {
-    return line.spans.map((sp, i) => (
-      <span key={i}>
-        {renderSyntaxText(clean.slice(sp.start, sp.end), sp.emphasized, line.kind, needle)}
-      </span>
-    ));
-  }
-  return renderSyntaxText(clean, false, line.kind, needle);
+  return line.spans.map((sp, i) => (
+    <span key={i}>
+      {renderSyntaxText(clean.slice(sp.start, sp.end), sp.emphasized, line.kind, needle)}
+    </span>
+  ));
+}
+
+function NoNewlineMark({ line }: { line?: DiffLine }) {
+  if (!line?.noNewline) return null;
+  return (
+    <span className="diff-no-newline" title="The file has no line break after this line">
+      No newline at end of file
+    </span>
+  );
 }
 
 export interface SplitPair {
@@ -149,7 +154,8 @@ export function DiffViewer({
 
   useEffect(() => {
     setSelectedByHunk({});
-  }, [diff?.path, diff?.staged, diff?.hunks.length]);
+    // Line numbers may point at other lines after a refresh, so an old selection is never kept.
+  }, [diff]);
 
   const toggleLine = (hunkIndex: number, lineIndex: number) => {
     setSelectedByHunk((prev) => {
@@ -159,6 +165,20 @@ export function DiffViewer({
         : [...current, lineIndex].sort((a, b) => a - b);
       return { ...prev, [hunkIndex]: next };
     });
+  };
+
+  const splitCellProps = (
+    side: SplitPair["left"],
+    hunkIndex: number,
+    selected: number[]
+  ): React.HTMLAttributes<HTMLDivElement> => {
+    if (!canStage || !side || side.line.kind === "context") return {};
+    return {
+      ...clickable(() => toggleLine(hunkIndex, side.index)),
+      role: "checkbox",
+      "aria-checked": selected.includes(side.index),
+      style: { cursor: "pointer" },
+    };
   };
 
   const splitCache = useMemo(
@@ -221,7 +241,7 @@ export function DiffViewer({
         {diff.isBinary ? (
           <div className="diff-empty">Binary file changed — preview not available as text.</div>
         ) : diff.hunks.length === 0 ? (
-          <div className="diff-empty">No textual diff hunks (file mode change or empty diff).</div>
+          <div className="diff-empty">No text changes to show. The file may be empty, or only its permissions changed.</div>
         ) : (
           diff.hunks.map((hunk, hIdx) => {
             const selected = selectedByHunk[hunk.index] ?? [];
@@ -265,7 +285,13 @@ export function DiffViewer({
                         <div
                           key={lIdx}
                           className={`diff-line diff-line-${line.kind} ${isChecked ? "diff-line-selected" : ""}`}
-                          onClick={() => selectable && toggleLine(hunk.index, lIdx)}
+                          {...(selectable
+                            ? {
+                                ...clickable(() => toggleLine(hunk.index, lIdx)),
+                                role: "checkbox",
+                                "aria-checked": isChecked,
+                              }
+                            : {})}
                           style={{ cursor: selectable ? "pointer" : "default" }}
                         >
                           <span className="diff-gutter">
@@ -276,7 +302,7 @@ export function DiffViewer({
                           <span className="diff-sign">
                             {line.kind === "added" ? "+" : line.kind === "removed" ? "-" : " "}
                           </span>
-                          <span className="diff-code mono">{renderDiffLineContent(line)}</span>
+                          <span className="diff-code mono">{renderDiffLineContent(line)}<NoNewlineMark line={line} /></span>
                         </div>
                       );
                     })}
@@ -293,16 +319,19 @@ export function DiffViewer({
                               ? "diff-line-selected"
                               : ""
                           }`}
-                          onClick={() =>
-                            canStage &&
-                            pair.left &&
-                            pair.left.line.kind !== "context" &&
-                            toggleLine(hunk.index, pair.left.index)
-                          }
+                          {...splitCellProps(pair.left, hunk.index, selected)}
                         >
+                          <span className="diff-gutter" aria-hidden="true">
+                            {canStage && pair.left && pair.left.line.kind !== "context"
+                              ? selected.includes(pair.left.index)
+                                ? "☑"
+                                : "☐"
+                              : ""}
+                          </span>
                           <span className="diff-lineno">{pair.left?.line.oldLineNo ?? ""}</span>
                           <span className="diff-code mono">
                             {pair.left ? renderDiffLineContent(pair.left.line) : ""}
+                            <NoNewlineMark line={pair.left?.line} />
                           </span>
                         </div>
                         <div
@@ -313,16 +342,19 @@ export function DiffViewer({
                               ? "diff-line-selected"
                               : ""
                           }`}
-                          onClick={() =>
-                            canStage &&
-                            pair.right &&
-                            pair.right.line.kind !== "context" &&
-                            toggleLine(hunk.index, pair.right.index)
-                          }
+                          {...splitCellProps(pair.right, hunk.index, selected)}
                         >
+                          <span className="diff-gutter" aria-hidden="true">
+                            {canStage && pair.right && pair.right.line.kind !== "context"
+                              ? selected.includes(pair.right.index)
+                                ? "☑"
+                                : "☐"
+                              : ""}
+                          </span>
                           <span className="diff-lineno">{pair.right?.line.newLineNo ?? ""}</span>
                           <span className="diff-code mono">
                             {pair.right ? renderDiffLineContent(pair.right.line) : ""}
+                            <NoNewlineMark line={pair.right?.line} />
                           </span>
                         </div>
                       </div>

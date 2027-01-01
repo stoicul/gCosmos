@@ -1,15 +1,19 @@
 pub mod phase4;
 pub mod phase5;
 pub mod phase6;
+mod process;
 
 pub use phase4::*;
 pub use phase5::*;
 pub use phase6::*;
+pub use process::{
+    redact_arg, run_git, run_git_with_index, run_git_with_stdin, run_process, run_program,
+    run_program_with_timeout,
+};
+pub(crate) use process::{clean_output, next_event_id};
 
-use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -19,14 +23,6 @@ use gcosmos_core::{
 };
 use gcosmos_diff::{parse_unified_diff, synthesize_untracked_file_diff};
 use thiserror::Error;
-
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-static EVENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub enum GitCliError {
@@ -55,213 +51,14 @@ pub struct GitBinaryInfo {
     pub supports_update_refs: bool,
 }
 
-fn configure_command(cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    // Never prompt interactively on stdin inside desktop background subprocesses.
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-}
-
-/// Redacts embedded credentials in URLs (e.g. `https://user:secret@host` -> `https://user:***@host`)
-/// and sensitive bearer/token headers before logging into the Command Transparency Tape.
-pub fn redact_arg(arg: &str) -> String {
-    if let Some(scheme_idx) = arg.find("://") {
-        let after_scheme = &arg[scheme_idx + 3..];
-        if let Some(at_idx) = after_scheme.find('@') {
-            let authority = &after_scheme[..at_idx];
-            if let Some(colon_idx) = authority.find(':') {
-                let user = &authority[..colon_idx];
-                let prefix = &arg[..scheme_idx + 3];
-                let rest = &after_scheme[at_idx..];
-                return format!("{prefix}{user}:***{rest}");
-            }
-        }
-    }
-
-    let lower = arg.to_ascii_lowercase();
-    if lower.starts_with("authorization:") || lower.contains("bearer ") {
-        return "[REDACTED_AUTH_HEADER]".to_string();
-    }
-
-    arg.to_string()
-}
-
-fn truncate_preview(bytes: &[u8], max_chars: usize) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        trimmed.to_string()
-    } else {
-        let mut out: String = trimmed.chars().take(max_chars).collect();
-        out.push_str("...");
-        out
-    }
-}
-
-/// Executes a program strictly with an explicit argument array (`argv[]`), bounded by `timeout`.
-pub fn run_program_with_timeout(
-    program: &str,
-    cwd: &Path,
-    args: &[&str],
-    timeout: Duration,
-) -> Result<(Output, GitCommandEvent), GitCliError> {
-    let started = Instant::now();
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_command(&mut cmd);
-
-    let mut child = cmd.spawn().map_err(|source| GitCliError::Spawn {
-        program: program.to_string(),
-        source,
-    })?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    timed_out = true;
-                    let _ = child.kill();
-                    break child.wait().map_err(|source| GitCliError::Spawn {
-                        program: program.to_string(),
-                        source,
-                    })?;
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            Err(source) => {
-                return Err(GitCliError::Spawn {
-                    program: program.to_string(),
-                    source,
-                });
-            }
-        }
-    };
-
-    let stdout = out_handle.join().unwrap_or_default();
-    let mut stderr = err_handle.join().unwrap_or_default();
-    if timed_out {
-        stderr.extend_from_slice(b"\n[gCosmos] Process timed out.");
-    }
-
-    let output = Output {
-        status,
-        stdout,
-        stderr,
-    };
-
-    let duration_ms = started.elapsed().as_millis() as u64;
-    let exit_code = if timed_out {
-        -1
-    } else {
-        output.status.code().unwrap_or(-1)
-    };
-    let id_num = EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-    let event = GitCommandEvent {
-        id: format!("cmd-{id_num}"),
-        program: program.to_string(),
-        args_redacted: args.iter().map(|a| redact_arg(a)).collect(),
-        cwd: cwd.display().to_string(),
-        duration_ms,
-        exit_code,
-        stdout_preview: truncate_preview(&output.stdout, 400),
-        stderr_preview: truncate_preview(&output.stderr, 400),
-        timestamp_utc: Utc::now().to_rfc3339(),
-    };
-
-    Ok((output, event))
-}
-
-/// Executes a program strictly with an explicit argument array (`argv[]`), never through a shell.
-pub fn run_program(program: &str, cwd: &Path, args: &[&str]) -> Result<(Output, GitCommandEvent), GitCliError> {
-    run_program_with_timeout(program, cwd, args, Duration::from_secs(30))
-}
-
-pub fn run_git(cwd: &Path, args: &[&str]) -> Result<(Output, GitCommandEvent), GitCliError> {
-    run_program("git", cwd, args)
-}
-
-/// Executes `git` with explicit `argv[]` and writes `stdin_bytes` safely to stdin.
-pub fn run_git_with_stdin(
-    cwd: &Path,
-    args: &[&str],
-    stdin_bytes: &[u8],
-) -> Result<(Output, GitCommandEvent), GitCliError> {
-    let started = Instant::now();
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_command(&mut cmd);
-
-    let mut child = cmd.spawn().map_err(|source| GitCliError::Spawn {
-        program: "git".to_string(),
-        source,
-    })?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_bytes);
-    }
-
-    let output = child.wait_with_output().map_err(|source| GitCliError::Spawn {
-        program: "git".to_string(),
-        source,
-    })?;
-
-    let duration_ms = started.elapsed().as_millis() as u64;
-    let exit_code = output.status.code().unwrap_or(-1);
-    let id_num = EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
-
-    let event = GitCommandEvent {
-        id: format!("cmd-{id_num}"),
-        program: "git".to_string(),
-        args_redacted: args.iter().map(|a| redact_arg(a)).collect(),
-        cwd: cwd.display().to_string(),
-        duration_ms,
-        exit_code,
-        stdout_preview: truncate_preview(&output.stdout, 400),
-        stderr_preview: truncate_preview(&output.stderr, 400),
-        timestamp_utc: Utc::now().to_rfc3339(),
-    };
-
-    Ok((output, event))
-}
-
 fn ensure_success(
     output: Output,
     event: GitCommandEvent,
     action_label: &str,
 ) -> Result<MutationResult, GitCliError> {
     if output.status.success() {
-        let stdout_trim = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let stderr_trim = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout_trim = clean_output(&output.stdout);
+        let stderr_trim = clean_output(&output.stderr);
         let detail = if !stdout_trim.is_empty() {
             stdout_trim
         } else if !stderr_trim.is_empty() {
@@ -275,8 +72,8 @@ fn ensure_success(
             command_event: event,
         })
     } else {
-        let stderr_trim = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout_trim = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr_trim = clean_output(&output.stderr);
+        let stdout_trim = clean_output(&output.stdout);
         Err(GitCliError::CommandFailed {
             command: format!("git {}", event.args_redacted.join(" ")),
             exit_code: event.exit_code,
@@ -490,6 +287,30 @@ pub fn detect_forge_clis() -> Vec<ForgeCliStatus> {
 // Phase 1 & Phase 2: Diff Inspection, Partial Staging, Commits & Git Operations
 // ============================================================================
 
+/// Git reports a fully untracked folder as a single entry. Show which files it holds instead of an
+/// empty diff.
+fn describe_untracked_folder(
+    repo_path: &Path,
+    folder: &str,
+) -> Result<(FileDiff, GitCommandEvent), GitCliError> {
+    const MAX_LISTED: usize = 500;
+    let (out, event) = run_git(
+        repo_path,
+        &["ls-files", "--others", "--exclude-standard", "--", folder],
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let files: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    let mut listing: String = files.iter().take(MAX_LISTED).map(|f| format!("{f}\n")).collect();
+    if files.len() > MAX_LISTED {
+        listing.push_str(&format!("... and {} more\n", files.len() - MAX_LISTED));
+    }
+    let mut diff = synthesize_untracked_file_diff(folder, listing.as_bytes());
+    if let Some(hunk) = diff.hunks.first_mut() {
+        hunk.header = format!("New folder with {} untracked file(s)", files.len());
+    }
+    Ok((diff, event))
+}
+
 pub fn diff_working_file(
     repo_path: &Path,
     file_path: &str,
@@ -499,11 +320,16 @@ pub fn diff_working_file(
     if is_untracked && !staged {
         let started = Instant::now();
         let full_path = repo_path.join(file_path);
-        let bytes = std::fs::read(&full_path).unwrap_or_default();
+        if full_path.is_dir() {
+            return describe_untracked_folder(repo_path, file_path);
+        }
+        let bytes = std::fs::read(&full_path).map_err(|source| GitCliError::Spawn {
+            program: format!("read {file_path}"),
+            source,
+        })?;
         let diff = synthesize_untracked_file_diff(file_path, &bytes);
-        let id_num = EVENT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let event = GitCommandEvent {
-            id: format!("cmd-{id_num}"),
+            id: next_event_id(),
             program: "fs (untracked preview)".to_string(),
             args_redacted: vec![file_path.to_string()],
             cwd: repo_path.display().to_string(),
@@ -517,9 +343,9 @@ pub fn diff_working_file(
     }
 
     let args: Vec<&str> = if staged {
-        vec!["diff", "--cached", "--no-color", "--unified=3", "--", file_path]
+        vec!["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", "--", file_path]
     } else {
-        vec!["diff", "--no-color", "--unified=3", "--", file_path]
+        vec!["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3", "--", file_path]
     };
     let (output, event) = run_git(repo_path, &args)?;
     let raw = String::from_utf8_lossy(&output.stdout);
@@ -532,9 +358,10 @@ pub fn read_commit_detail(
     oid: &str,
 ) -> Result<(CommitDetail, GitCommandEvent), GitCliError> {
     let format_arg = "--format=%H%n%P%n%an%n%ae%n%at%n%s%n%b%n---GCOSMOS-FILES---";
-    let (mut output, mut event) = run_git(
+    // `-m --first-parent` makes merge commits list what they brought into the branch.
+    let (output, event) = run_git(
         repo_path,
-        &["show", "--numstat", format_arg, oid],
+        &["show", "-m", "--first-parent", "--raw", "--numstat", format_arg, oid],
     )?;
     if !output.status.success() {
         return Err(GitCliError::CommandFailed {
@@ -571,30 +398,45 @@ pub fn read_commit_detail(
         let summary = lines.next().unwrap_or("").trim().to_string();
         let body = lines.collect::<Vec<_>>().join("\n").trim().to_string();
 
-        let mut files = Vec::new();
+        // `--raw` rows carry status and exact paths, `--numstat` rows the counts, in the same order.
+        // Numstat alone abbreviates renames as `src/{old => new}.rs`, which is not a usable path.
+        let mut changes: Vec<(String, String)> = Vec::new();
+        let mut counts: Vec<(Option<usize>, Option<usize>)> = Vec::new();
         for line in files_part.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
             let mut cols = line.split('\t');
-            let Some(add_s) = cols.next() else { continue };
-            let Some(del_s) = cols.next() else { continue };
-            let Some(path_s) = cols.next() else { continue };
-            let additions = add_s.trim().parse::<usize>().unwrap_or(0);
-            let deletions = del_s.trim().parse::<usize>().unwrap_or(0);
-            let status = if add_s.trim() == "-" && del_s.trim() == "-" {
-                "binary".to_string()
-            } else {
-                "modified".to_string()
-            };
-            files.push(CommitChangedFile {
-                path: path_s.trim().to_string(),
-                status,
-                additions,
-                deletions,
-            });
+            let Some(first) = cols.next() else { continue };
+            if first.starts_with(':') {
+                let status = match first.rsplit(' ').next().and_then(|s| s.chars().next()) {
+                    Some('A') => "added",
+                    Some('D') => "deleted",
+                    Some('R') => "renamed",
+                    Some('C') => "copied",
+                    _ => "modified",
+                };
+                if let Some(path) = cols.next_back() {
+                    changes.push((path.to_string(), status.to_string()));
+                }
+            } else if let Some(deleted) = cols.next() {
+                counts.push((first.trim().parse().ok(), deleted.trim().parse().ok()));
+            }
         }
+        let files = changes
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (path, status))| {
+                let (additions, deletions) = counts.get(idx).copied().unwrap_or((Some(0), Some(0)));
+                CommitChangedFile {
+                    path,
+                    status: if additions.is_none() {
+                        "binary".to_string()
+                    } else {
+                        status
+                    },
+                    additions: additions.unwrap_or(0),
+                    deletions: deletions.unwrap_or(0),
+                }
+            })
+            .collect();
 
         let commit = CommitNode {
             short_oid: full_oid.chars().take(7).collect(),
@@ -610,27 +452,7 @@ pub fn read_commit_detail(
     }
 
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let (mut commit, mut body, mut files) = parse_show_detail(oid, &text);
-
-    if files.is_empty() && commit.parents.len() > 1 {
-        if let Ok((merge_out, merge_ev)) = run_git(
-            repo_path,
-            &["show", "-m", "--first-parent", "--numstat", format_arg, oid],
-        ) {
-            if merge_out.status.success() {
-                let merge_text = String::from_utf8_lossy(&merge_out.stdout);
-                let (m_commit, m_body, m_files) = parse_show_detail(oid, &merge_text);
-                if !m_files.is_empty() {
-                    commit = m_commit;
-                    body = m_body;
-                    files = m_files;
-                    output = merge_out;
-                    event = merge_ev;
-                }
-            }
-        }
-    }
-    let _ = output;
+    let (commit, body, files) = parse_show_detail(oid, &text);
 
     Ok((
         CommitDetail {
@@ -648,7 +470,15 @@ pub fn diff_commit_file(
     file_path: &str,
     full_context: bool,
 ) -> Result<(FileDiff, GitCommandEvent), GitCliError> {
-    let mut args = vec!["show", "--format=", "--no-color"];
+    let mut args = vec![
+        "show",
+        "-m",
+        "--first-parent",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--format=",
+        "--no-color",
+    ];
     if full_context {
         args.push("--unified=999999");
     } else {
@@ -658,35 +488,13 @@ pub fn diff_commit_file(
     args.push("--");
     args.push(file_path);
 
-    let (mut output, mut event) = run_git(repo_path, &args)?;
+    let (output, event) = run_git(repo_path, &args)?;
     if !output.status.success() {
         return Err(GitCliError::CommandFailed {
             command: format!("git show {oid} -- {file_path}"),
             exit_code: event.exit_code,
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
-    }
-
-    if full_context && String::from_utf8_lossy(&output.stdout).trim().is_empty() {
-        let (merge_out, merge_ev) = run_git(
-            repo_path,
-            &[
-                "show",
-                "-m",
-                "--first-parent",
-                "--format=",
-                "--no-color",
-                "--unified=999999",
-                oid,
-                "--",
-                file_path,
-            ],
-        )?;
-        if merge_out.status.success() && !String::from_utf8_lossy(&merge_out.stdout).trim().is_empty()
-        {
-            output = merge_out;
-            event = merge_ev;
-        }
     }
 
     let raw = String::from_utf8_lossy(&output.stdout);
@@ -711,6 +519,7 @@ pub fn diff_commit_file(
                             new_line_no: Some((idx + 1) as u32),
                             content: (*line).to_string(),
                             spans: Vec::new(),
+                            no_newline: false,
                         })
                         .collect();
                     let count = lines.len() as u32;
@@ -934,7 +743,7 @@ pub fn diff_range_file(
 ) -> Result<(FileDiff, GitCommandEvent), GitCliError> {
     let (output, event) = run_git(
         repo_path,
-        &["diff", "--no-color", "--unified=4", base_oid, head_oid, "--", file_path],
+        &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=4", base_oid, head_oid, "--", file_path],
     )?;
     if !output.status.success() {
         return Err(GitCliError::CommandFailed {
@@ -948,15 +757,32 @@ pub fn diff_range_file(
     Ok((diff, event))
 }
 
+/// Windows limits a command line to 32k characters, so long path lists travel through stdin.
+fn run_git_for_paths(
+    repo_path: &Path,
+    command: &[&str],
+    paths: &[String],
+) -> Result<(Output, GitCommandEvent), GitCliError> {
+    let mut args = command.to_vec();
+    if paths.iter().map(|p| p.len() + 3).sum::<usize>() > 8_000 {
+        args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        return run_git_with_stdin(repo_path, &args, paths.join("\0").as_bytes());
+    }
+    args.push("--");
+    args.extend(paths.iter().map(String::as_str));
+    run_git(repo_path, &args)
+}
+
+fn has_commits(repo_path: &Path) -> bool {
+    run_git(repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        .is_ok_and(|(o, _)| o.status.success())
+}
+
 pub fn stage_files(repo_path: &Path, paths: &[String]) -> Result<MutationResult, GitCliError> {
     if paths.is_empty() {
         return stage_all(repo_path);
     }
-    let mut args = vec!["add", "--"];
-    for p in paths {
-        args.push(p.as_str());
-    }
-    let (out, ev) = run_git(repo_path, &args)?;
+    let (out, ev) = run_git_for_paths(repo_path, &["add"], paths)?;
     ensure_success(out, ev, &format!("Staged {} file(s)", paths.len()))
 }
 
@@ -964,21 +790,15 @@ pub fn unstage_files(repo_path: &Path, paths: &[String]) -> Result<MutationResul
     if paths.is_empty() {
         return unstage_all(repo_path);
     }
-    let mut args = vec!["restore", "--staged", "--"];
-    for p in paths {
-        args.push(p.as_str());
-    }
-    let (out, ev) = run_git(repo_path, &args)?;
-    if out.status.success() {
-        return ensure_success(out, ev, &format!("Unstaged {} file(s)", paths.len()));
-    }
-    // Fallback for unborn HEAD (before initial commit)
-    let mut rm_args = vec!["rm", "--cached", "--"];
-    for p in paths {
-        rm_args.push(p.as_str());
-    }
-    let (rm_out, rm_ev) = run_git(repo_path, &rm_args)?;
-    ensure_success(rm_out, rm_ev, &format!("Unstaged {} file(s)", paths.len()))
+    // Before the first commit there is no HEAD to restore from. In every other case `rm --cached`
+    // would stage a deletion, so it must never be used as a generic fallback.
+    let command: &[&str] = if has_commits(repo_path) {
+        &["restore", "--staged"]
+    } else {
+        &["rm", "--cached", "-r", "-f"]
+    };
+    let (out, ev) = run_git_for_paths(repo_path, command, paths)?;
+    ensure_success(out, ev, &format!("Unstaged {} file(s)", paths.len()))
 }
 
 pub fn stage_all(repo_path: &Path) -> Result<MutationResult, GitCliError> {
@@ -1010,11 +830,19 @@ pub fn apply_patch_to_index(
     patch_text: &str,
     reverse: bool,
 ) -> Result<MutationResult, GitCliError> {
-    let args: Vec<&str> = if reverse {
-        vec!["apply", "--cached", "--unidiff-zero", "--reverse", "-"]
-    } else {
-        vec!["apply", "--cached", "--unidiff-zero", "-"]
-    };
+    if patch_text.contains('\u{FFFD}') {
+        // The diff was decoded lossily; applying it would write replacement characters into the index.
+        return Err(GitCliError::CommandFailed {
+            command: "git apply --cached".to_string(),
+            exit_code: 1,
+            stderr: "This file is not UTF-8 text, so parts of it cannot be staged safely. Stage the whole file instead.".to_string(),
+        });
+    }
+    let mut args = vec!["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn"];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
     let (out, ev) = run_git_with_stdin(repo_path, &args, patch_text.as_bytes())?;
     let label = if reverse {
         "Unstaged partial patch"
@@ -1045,7 +873,7 @@ pub fn create_commit(
 }
 
 pub fn checkout_branch(repo_path: &Path, branch_name: &str) -> Result<MutationResult, GitCliError> {
-    let (out, ev) = run_git(repo_path, &["checkout", branch_name])?;
+    let (out, ev) = run_git(repo_path, &["checkout", branch_name, "--"])?;
     ensure_success(out, ev, &format!("Checked out {branch_name}"))
 }
 
@@ -1139,15 +967,44 @@ pub fn pull_current(repo_path: &Path, rebase: bool) -> Result<MutationResult, Gi
     ensure_success(out, ev, if rebase { "Pulled (rebase)" } else { "Pulled" })
 }
 
+fn git_line(repo_path: &Path, args: &[&str]) -> Option<String> {
+    let (out, _) = run_git(repo_path, args).ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !line.is_empty()).then_some(line)
+}
+
+/// Remote and branch to publish to when the current branch does not track anything yet.
+fn publish_target(repo_path: &Path) -> Option<(String, String)> {
+    let branch = git_line(repo_path, &["symbolic-ref", "--short", "HEAD"])?;
+    if read_git_config_value(repo_path, &format!("branch.{branch}.merge")).is_some() {
+        return None;
+    }
+    let remotes = git_line(repo_path, &["remote"])?;
+    let remotes: Vec<&str> = remotes.lines().map(str::trim).collect();
+    let configured = read_git_config_value(repo_path, &format!("branch.{branch}.pushRemote"))
+        .or_else(|| read_git_config_value(repo_path, "remote.pushDefault"));
+    let remote = match configured {
+        Some(name) => name,
+        None if remotes.contains(&"origin") => "origin".to_string(),
+        None if remotes.len() == 1 => remotes[0].to_string(),
+        None => return None,
+    };
+    Some((remote, branch))
+}
+
 pub fn push_current(
     repo_path: &Path,
     force_with_lease: bool,
 ) -> Result<MutationResult, GitCliError> {
-    let args: Vec<&str> = if force_with_lease {
-        vec!["push", "--force-with-lease"]
-    } else {
-        vec!["push"]
-    };
+    let mut args = vec!["push"];
+    if force_with_lease {
+        args.push("--force-with-lease");
+    }
+    // A new branch has no upstream yet: publish it and start tracking, instead of failing.
+    let publish = publish_target(repo_path);
+    if let Some((remote, branch)) = &publish {
+        args.extend(["--set-upstream", remote, branch]);
+    }
     let (out, ev) = run_git(repo_path, &args)?;
     ensure_success(
         out,
@@ -1220,7 +1077,7 @@ pub fn clone_repository(url: &str, destination: &Path) -> Result<MutationResult,
         .filter(|p| p.exists())
         .unwrap_or_else(|| Path::new("."));
     let dest_str = destination.display().to_string();
-    let (out, ev) = run_git(parent, &["clone", url, &dest_str])?;
+    let (out, ev) = run_git(parent, &["clone", "--", url, &dest_str])?;
     ensure_success(out, ev, &format!("Cloned to {dest_str}"))
 }
 
@@ -1361,6 +1218,172 @@ mod tests {
         assert_eq!(stashes.len(), 1);
         apply_stash(&dir, "stash@{0}", true).unwrap();
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn make_repo(name: &str) -> std::path::PathBuf {
+        let dir = make_temp_dir(name);
+        init_repository(&dir).unwrap();
+        for (k, v) in [
+            ("user.name", "gCosmos Test"),
+            ("user.email", "test@gcosmos.dev"),
+            ("core.autocrlf", "false"),
+        ] {
+            run_git(&dir, &["config", k, v]).unwrap();
+        }
+        dir
+    }
+
+    fn commit_file(dir: &Path, path: &str, text: &str, msg: &str) {
+        fs::write(dir.join(path), text).unwrap();
+        stage_files(dir, &[path.to_string()]).unwrap();
+        create_commit(dir, msg, None, false).unwrap();
+    }
+
+    fn index_text(dir: &Path, path: &str) -> String {
+        let (out, _) = run_git(dir, &["show", &format!(":{path}")]).unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[test]
+    fn discarding_a_bracketed_path_leaves_the_lookalike_file_alone() {
+        let dir = make_repo("literal");
+        commit_file(&dir, "[id].tsx", "one\n", "a");
+        commit_file(&dir, "i.tsx", "two\n", "b");
+        fs::write(dir.join("[id].tsx"), "changed\n").unwrap();
+        fs::write(dir.join("i.tsx"), "precious\n").unwrap();
+        discard_file(&dir, "[id].tsx", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("[id].tsx")).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(dir.join("i.tsx")).unwrap(), "precious\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_staging_respects_a_missing_final_newline() {
+        let dir = make_repo("nonl");
+        commit_file(&dir, "f.txt", "a\nb", "base");
+        fs::write(dir.join("f.txt"), "a\nB").unwrap();
+        let (diff, _) = diff_working_file(&dir, "f.txt", false, false).unwrap();
+        let patch = gcosmos_diff::build_hunk_patch(&diff, 0).unwrap();
+        apply_patch_to_index(&dir, &patch, false).unwrap();
+        assert_eq!(index_text(&dir, "f.txt"), "a\nB");
+
+        // Staging only the appended line has to give the old last line a newline.
+        run_git(&dir, &["reset", "--hard"]).unwrap();
+        fs::write(dir.join("f.txt"), "a\nb\nc").unwrap();
+        let (diff, _) = diff_working_file(&dir, "f.txt", false, false).unwrap();
+        let idx = diff.hunks[0].lines.iter().position(|l| l.content == "c").unwrap();
+        let patch = gcosmos_diff::build_line_selection_patch(&diff, 0, &[idx], false).unwrap();
+        apply_patch_to_index(&dir, &patch, false).unwrap();
+        assert_eq!(index_text(&dir, "f.txt"), "a\nb\nc");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partially_unstages_new_files_and_stages_deletions_and_empty_files() {
+        let dir = make_repo("newfile");
+        commit_file(&dir, "gone.txt", "1\n2\n3\n", "base");
+        commit_file(&dir, "empty.txt", "", "empty");
+
+        fs::write(dir.join("new file.txt"), "x\ny\nz\n").unwrap();
+        stage_files(&dir, &["new file.txt".to_string()]).unwrap();
+        let (diff, _) = diff_working_file(&dir, "new file.txt", true, false).unwrap();
+        let patch = gcosmos_diff::build_line_selection_patch(&diff, 0, &[1], true).unwrap();
+        apply_patch_to_index(&dir, &patch, true).unwrap();
+        assert_eq!(index_text(&dir, "new file.txt"), "x\nz\n");
+        let (diff, _) = diff_working_file(&dir, "new file.txt", true, false).unwrap();
+        let patch = gcosmos_diff::build_hunk_patch(&diff, 0).unwrap();
+        apply_patch_to_index(&dir, &patch, true).unwrap();
+        let (ls, _) = run_git(&dir, &["ls-files"]).unwrap();
+        assert!(!String::from_utf8_lossy(&ls.stdout).contains("new file"));
+
+        fs::remove_file(dir.join("gone.txt")).unwrap();
+        let (diff, _) = diff_working_file(&dir, "gone.txt", false, false).unwrap();
+        let patch = gcosmos_diff::build_line_selection_patch(&diff, 0, &[1], false).unwrap();
+        apply_patch_to_index(&dir, &patch, false).unwrap();
+        assert_eq!(index_text(&dir, "gone.txt"), "1\n3\n");
+
+        fs::write(dir.join("empty.txt"), "now\n").unwrap();
+        let (diff, _) = diff_working_file(&dir, "empty.txt", false, false).unwrap();
+        let patch = gcosmos_diff::build_hunk_patch(&diff, 0).unwrap();
+        apply_patch_to_index(&dir, &patch, false).unwrap();
+        assert_eq!(index_text(&dir, "empty.txt"), "now\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_detail_reports_real_paths_for_renames_merges_and_unicode() {
+        let dir = make_repo("detail");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        commit_file(&dir, "src/old.txt", "1\n2\n3\n4\n5\n", "base");
+        run_git(&dir, &["mv", "src/old.txt", "src/new.txt"]).unwrap();
+        fs::write(dir.join("caf\u{e9}.txt"), "x\n").unwrap();
+        stage_all(&dir).unwrap();
+        create_commit(&dir, "rename", None, false).unwrap();
+        let (detail, _) = read_commit_detail(&dir, "HEAD").unwrap();
+        let seen: Vec<(&str, &str)> = detail
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.status.as_str()))
+            .collect();
+        assert!(seen.contains(&("src/new.txt", "renamed")), "{seen:?}");
+        assert!(seen.contains(&("caf\u{e9}.txt", "added")), "{seen:?}");
+
+        create_branch(&dir, "side", None, true).unwrap();
+        commit_file(&dir, "side.txt", "s\n", "side");
+        checkout_branch(&dir, "main").unwrap();
+        commit_file(&dir, "main.txt", "m\n", "main");
+        merge_branch(&dir, "side").unwrap();
+        let (merge, _) = read_commit_detail(&dir, "HEAD").unwrap();
+        assert_eq!(merge.files.len(), 1);
+        assert_eq!(merge.files[0].path, "side.txt");
+        let (diff, _) = diff_commit_file(&dir, "HEAD", "side.txt", false).unwrap();
+        assert_eq!(diff.additions, 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_publishes_new_branches_and_checkout_prefers_branches_over_files() {
+        let dir = make_repo("publish");
+        let remote = make_temp_dir("publish_remote");
+        run_git(&remote, &["init", "--bare"]).unwrap();
+        commit_file(&dir, "docs", "file named like the branch\n", "base");
+        run_git(&dir, &["remote", "add", "origin", &remote.display().to_string()]).unwrap();
+        create_branch(&dir, "docs", None, false).unwrap();
+        checkout_branch(&dir, "docs").unwrap();
+        push_current(&dir, false).unwrap();
+        assert_eq!(
+            read_git_config_value(&dir, "branch.docs.merge").as_deref(),
+            Some("refs/heads/docs")
+        );
+        commit_file(&dir, "more.txt", "1\n", "second");
+        push_current(&dir, false).unwrap();
+
+        // A branch that only exists on the remote can still be checked out by name.
+        checkout_branch(&dir, "main").unwrap();
+        delete_branch(&dir, "docs", true).unwrap();
+        checkout_branch(&dir, "docs").unwrap();
+        assert!(dir.join("more.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&remote);
+    }
+
+    #[test]
+    fn stages_long_path_lists_and_lists_untracked_folders() {
+        let dir = make_repo("many");
+        let folder = "a-rather-long-folder-name-to-fill-the-command-line";
+        fs::create_dir_all(dir.join(folder)).unwrap();
+        let paths: Vec<String> = (0..700).map(|i| format!("{folder}/file-{i:04}.txt")).collect();
+        for p in &paths {
+            fs::write(dir.join(p), "x\n").unwrap();
+        }
+        let (diff, _) = diff_working_file(&dir, folder, false, true).unwrap();
+        assert!(diff.hunks[0].header.contains("700"));
+        stage_files(&dir, &paths).unwrap();
+        // No commit exists yet, so this also covers unstaging before the first commit.
+        unstage_files(&dir, &paths[..600]).unwrap();
+        let (ls, _) = run_git(&dir, &["ls-files"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&ls.stdout).lines().count(), 100);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,13 +1,12 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
 use gcosmos_core::{MutationResult, SnapshotEntry};
-use gcosmos_git_cli::run_git;
+use gcosmos_git_cli::{run_git, run_git_with_index};
 
-use crate::{resolve_gcosmos_dir, run_git_with_env, unique_temp_index, SnapshotError};
+use crate::{resolve_gcosmos_dir, unique_temp_index, write_atomic, SnapshotError};
 
 const MAX_SNAPSHOTS: usize = 100;
 
@@ -30,6 +29,26 @@ pub fn list_snapshots(repo_path: &Path) -> Result<Vec<SnapshotEntry>, SnapshotEr
     Ok(items)
 }
 
+/// Starts the snapshot index from a copy of the real one. Its cached file times let `git add`
+/// skip unchanged files instead of hashing the whole repository, and it knows about sparse checkouts.
+fn seed_index(repo_path: &Path, gcosmos_dir: &Path, temp_index: &Path, head_oid: Option<&str>) {
+    let copied = gcosmos_dir.parent().map(|d| d.join("index")).and_then(|real| {
+        let modified = fs::metadata(&real).ok()?.modified().ok()?;
+        fs::copy(&real, temp_index).ok()?;
+        // Git compares file times with the index time to spot edits made right after it was written.
+        let file = fs::OpenOptions::new().write(true).open(temp_index).ok()?;
+        file.set_modified(modified).ok()
+    });
+    if copied.is_none() {
+        let _ = fs::remove_file(temp_index);
+        if let Some(oid) = head_oid {
+            let _ = run_git_with_index(repo_path, &["read-tree", oid], temp_index, None);
+        }
+    }
+}
+
+/// Records the current commit and every uncommitted change, including untracked files.
+/// Returns an error when anything could not be saved, so callers can refuse to destroy it.
 pub fn capture_snapshot(
     repo_path: &Path,
     action_label: &str,
@@ -62,13 +81,20 @@ pub fn capture_snapshot(
     let mut worktree_tree_oid: Option<String> = None;
     let mut snapshot_ref: Option<String> = None;
 
-    if let Some(ref oid) = head_oid {
-        let _ = run_git_with_env(repo_path, &["read-tree", oid], Some(&temp_index), None);
-    }
-    let _ = run_git_with_env(repo_path, &["add", "-A"], Some(&temp_index), None);
+    seed_index(repo_path, &gcosmos_dir, &temp_index, head_oid.as_deref());
+    let unsaved = match run_git_with_index(
+        repo_path,
+        &["-c", "core.safecrlf=false", "add", "-A", "--ignore-errors"],
+        &temp_index,
+        None,
+    ) {
+        Ok((out, _)) if out.status.success() => None,
+        Ok((out, _)) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+        Err(e) => Some(e.to_string()),
+    };
 
     if let Ok((tree_out, _)) =
-        run_git_with_env(repo_path, &["write-tree"], Some(&temp_index), None)
+        run_git_with_index(repo_path, &["write-tree"], &temp_index, None)
     {
         if tree_out.status.success() {
             let tree_oid = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
@@ -76,7 +102,15 @@ pub fn capture_snapshot(
                 worktree_tree_oid = Some(tree_oid.clone());
 
                 let msg = format!("gCosmos Time Machine: {action_label}");
-                let mut ct_args = vec!["commit-tree", &tree_oid];
+                // Snapshots must work even before the user configured a Git identity.
+                let mut ct_args = vec![
+                    "-c",
+                    "user.name=gCosmos",
+                    "-c",
+                    "user.email=snapshots@gcosmos.invalid",
+                    "commit-tree",
+                    &tree_oid,
+                ];
                 if let Some(ref parent) = head_oid {
                     ct_args.push("-p");
                     ct_args.push(parent);
@@ -84,7 +118,7 @@ pub fn capture_snapshot(
                 ct_args.push("-m");
                 ct_args.push(&msg);
 
-                if let Ok((ct_out, _)) = run_git_with_env(repo_path, &ct_args, None, None) {
+                if let Ok((ct_out, _)) = run_git(repo_path, &ct_args) {
                     if ct_out.status.success() {
                         let commit_oid = String::from_utf8_lossy(&ct_out.stdout).trim().to_string();
                         let ref_name = format!("refs/gcosmos/snapshots/{id}");
@@ -127,16 +161,23 @@ pub fn capture_snapshot(
         }
     }
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&log_path)?;
+    let mut log = String::new();
     for item in &existing {
-        let line = serde_json::to_string(item)?;
-        writeln!(file, "{line}")?;
+        log.push_str(&serde_json::to_string(item)?);
+        log.push('\n');
     }
+    write_atomic(&log_path, log.as_bytes())?;
 
+    if let Some(reason) = unsaved {
+        return Err(SnapshotError::Command(format!(
+            "some files could not be saved: {reason}"
+        )));
+    }
+    if entry.snapshot_ref.is_none() {
+        return Err(SnapshotError::Command(
+            "Git could not store the working tree".to_string(),
+        ));
+    }
     Ok(entry)
 }
 
@@ -150,16 +191,18 @@ pub fn restore_snapshot(
         .find(|s| s.id == snapshot_id)
         .ok_or_else(|| SnapshotError::NotFound(snapshot_id.to_string()))?;
 
-    // Safety net before restoring
-    let _ = capture_snapshot(repo_path, &format!("Before restoring '{}'", entry.action_label));
+    // Everything below overwrites the working tree, so it only runs once the current state is safe.
+    capture_snapshot(repo_path, &format!("Before restoring '{}'", entry.action_label)).map_err(
+        |e| SnapshotError::Command(format!("Nothing was restored, because your current changes could not be saved first ({e})")),
+    )?;
 
     let mut last_event = None;
     if let Some(ref oid) = entry.head_oid {
         let (out, ev) = if let Some(ref branch) = entry.head_ref {
-            run_git(repo_path, &["checkout", "-B", branch, oid])
+            run_git(repo_path, &["checkout", "-f", "-B", branch, oid])
                 .map_err(|e| SnapshotError::Command(e.to_string()))?
         } else {
-            run_git(repo_path, &["checkout", "--detach", oid])
+            run_git(repo_path, &["checkout", "-f", "--detach", oid])
                 .map_err(|e| SnapshotError::Command(e.to_string()))?
         };
         if !out.status.success() {

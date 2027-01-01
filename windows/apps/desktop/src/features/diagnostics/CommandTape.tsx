@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronUp, Copy, Terminal } from "lucide-react";
+import { clickable } from "../../components/a11y";
 import type { GitCommandEvent } from "../../bridge/types";
 
 export function CommandTape({
@@ -19,9 +20,9 @@ export function CommandTape({
 
   return (
     <div className="command-tape">
-      <div className="command-tape-bar" onClick={onToggle}>
+      <div className="command-tape-bar" {...clickable(onToggle)} aria-expanded={expanded}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, overflow: "hidden" }}>
-          <Terminal size={13} color="#FB923C" />
+          <Terminal size={13} color="var(--accent-coral)" />
           <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
             Command Transparency Tape
           </span>
@@ -56,7 +57,7 @@ export function CommandTape({
                   gap: 10,
                   padding: "4px 6px",
                   borderRadius: 6,
-                  background: "rgba(16, 22, 37, 0.7)",
+                  background: "rgba(var(--bg-elevated-rgb), 0.6)",
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -68,11 +69,12 @@ export function CommandTape({
                       className="mono"
                       style={{
                         fontSize: 11,
-                        color: ev.exitCode === 0 ? "var(--text-muted)" : "#FDA4AF",
+                        color: ev.exitCode === 0 ? "var(--text-muted)" : "var(--danger-text)",
                         whiteSpace: "nowrap",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                       }}
+                      title={ev.stderrPreview || ev.stdoutPreview}
                     >
                       {ev.stderrPreview || ev.stdoutPreview}
                     </div>
@@ -87,6 +89,7 @@ export function CommandTape({
                     style={{ padding: "3px 6px" }}
                     onClick={() => copyCli(ev)}
                     title="Copy CLI command"
+                    aria-label="Copy CLI command"
                   >
                     <Copy size={12} />
                   </button>

@@ -1,16 +1,17 @@
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
+import { Modal } from "../../components/Modal";
 import type { CheckSeverity, DoctorReport } from "../../bridge/types";
 
 function SeverityIcon({ severity }: { severity: CheckSeverity }) {
   switch (severity) {
     case "ok":
-      return <CheckCircle2 size={16} color="#34D399" />;
+      return <CheckCircle2 size={16} color="var(--accent-emerald)" />;
     case "warn":
-      return <AlertTriangle size={16} color="#FBBF24" />;
+      return <AlertTriangle size={16} color="var(--accent-amber)" />;
     case "error":
-      return <XCircle size={16} color="#F43F5E" />;
+      return <XCircle size={16} color="var(--accent-rose)" />;
     default:
-      return <Info size={16} color="#38BDF8" />;
+      return <Info size={16} color="var(--accent-sky)" />;
   }
 }
 
@@ -24,8 +25,7 @@ export function GitDoctorModal({
   onRefresh: () => void;
 }) {
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <Modal label="Git Doctor" onClose={onClose}>
         <div className="topbar" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <strong>Git Doctor</strong>
@@ -93,7 +93,6 @@ export function GitDoctorModal({
             </>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

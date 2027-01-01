@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::process::Output;
 
-use gcosmos_core::{MutationResult, StagingLane, StagingLaneKind};
-use gcosmos_git_cli::run_git;
+use gcosmos_core::{GitCommandEvent, MutationResult, StagingLane, StagingLaneKind};
+use gcosmos_git_cli::{run_git, run_git_with_index};
 
 use crate::time_machine::capture_snapshot;
-use crate::{resolve_gcosmos_dir, run_git_with_env, unique_temp_index, SnapshotError};
+use crate::{resolve_gcosmos_dir, unique_temp_index, write_atomic, SnapshotError};
 
 fn lanes_file_path(repo_path: &Path) -> Result<std::path::PathBuf, SnapshotError> {
     Ok(resolve_gcosmos_dir(repo_path)?.join("lanes.json"))
@@ -53,7 +54,7 @@ pub fn load_lanes(repo_path: &Path) -> Result<Vec<StagingLane>, SnapshotError> {
 pub fn save_lanes(repo_path: &Path, lanes: &[StagingLane]) -> Result<(), SnapshotError> {
     let path = lanes_file_path(repo_path)?;
     let json = serde_json::to_string_pretty(lanes)?;
-    fs::write(path, json)?;
+    write_atomic(&path, json.as_bytes())?;
     Ok(())
 }
 
@@ -125,6 +126,15 @@ pub fn quarantined_files(repo_path: &Path) -> HashSet<String> {
         .collect()
 }
 
+fn lane_git(
+    repo_path: &Path,
+    args: &[&str],
+    index: &Path,
+    stdin: Option<&[u8]>,
+) -> Result<(Output, GitCommandEvent), SnapshotError> {
+    run_git_with_index(repo_path, args, index, stdin).map_err(|e| SnapshotError::Command(e.to_string()))
+}
+
 /// Atomically commits ONLY the files belonging to `lane_id` using an isolated `GIT_INDEX_FILE`
 /// so `.git/HEAD` remains 100% standard and other lanes / Quarantine files stay untouched.
 pub fn commit_lane(
@@ -167,7 +177,7 @@ pub fn commit_lane(
         if head_out.status.success() {
             let head_oid = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
             let (rt_out, _) =
-                run_git_with_env(repo_path, &["read-tree", &head_oid], Some(&temp_index), None)?;
+                lane_git(repo_path, &["read-tree", &head_oid], &temp_index, None)?;
             if !rt_out.status.success() {
                 let _ = fs::remove_file(&temp_index);
                 return Err(SnapshotError::Command(
@@ -181,7 +191,7 @@ pub fn commit_lane(
     for f in &lane_files {
         add_args.push(f.as_str());
     }
-    let (add_out, _) = run_git_with_env(repo_path, &add_args, Some(&temp_index), None)?;
+    let (add_out, _) = lane_git(repo_path, &add_args, &temp_index, None)?;
     if !add_out.status.success() {
         let _ = fs::remove_file(&temp_index);
         return Err(SnapshotError::Command(
@@ -193,18 +203,23 @@ pub fn commit_lane(
         Some(b) => format!("{summary_trimmed}\n\n{b}\n"),
         None => format!("{summary_trimmed}\n"),
     };
-    let (commit_out, commit_ev) = run_git_with_env(
+    let (commit_out, commit_ev) = lane_git(
         repo_path,
         &["commit", "-F", "-"],
-        Some(&temp_index),
+        &temp_index,
         Some(message.as_bytes()),
     )?;
     let _ = fs::remove_file(&temp_index);
 
     if !commit_out.status.success() {
-        return Err(SnapshotError::Command(
-            String::from_utf8_lossy(&commit_out.stderr).trim().to_string(),
-        ));
+        // "nothing to commit" is reported on stdout, hook failures on stderr.
+        let stderr = String::from_utf8_lossy(&commit_out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+        return Err(SnapshotError::Command(if stderr.is_empty() {
+            stdout
+        } else {
+            stderr
+        }));
     }
 
     // Sync real .git/index entries for ONLY the committed lane files without touching other lanes!

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Layers,
   RefreshCw,
 } from "lucide-react";
+import { clickable } from "../../components/a11y";
 import type { DryRunPreview, ForgePullRequest } from "../../bridge/types";
 import {
   checkoutPr,
@@ -25,12 +26,12 @@ import { DiffViewer } from "../diff/DiffViewer";
 function renderCheckIcon(conclusion: string, status: string) {
   const tok = (conclusion || status).toUpperCase();
   if (tok.includes("FAIL") || tok.includes("ERROR") || tok.includes("CANCEL")) {
-    return <AlertCircle size={13} color="#f43f5e" />;
+    return <AlertCircle size={13} color="var(--accent-rose)" />;
   }
   if (tok.includes("SUCCESS") || tok.includes("NEUTRAL") || tok.includes("SKIP")) {
-    return <CheckCircle2 size={13} color="#34d399" />;
+    return <CheckCircle2 size={13} color="var(--accent-emerald)" />;
   }
-  return <Clock size={13} color="#fbbf24" />;
+  return <Clock size={13} color="var(--accent-amber)" />;
 }
 
 export const PrTabView: React.FC<{
@@ -72,19 +73,29 @@ export const PrTabView: React.FC<{
     setPrDryRun(null);
     const first = files[0]?.path ?? null;
     setSelectedFile(first);
-  }, [pr?.number, files.length]);
+  }, [activePrDetail]);
+
+  const fileRequestRef = useRef(0);
+  useEffect(() => {
+    fileRequestRef.current += 1;
+    setDiffLoading(false);
+  }, [projectRoot, pr?.number]);
 
   const handleSelectFile = async (filePath: string) => {
     if (!pr) return;
+    const request = ++fileRequestRef.current;
     setSelectedFile(filePath);
     setDiffLoading(true);
     try {
       const res = await getPrFileDiff(projectRoot, pr.number, filePath);
-      setActivePrFileDiff(res.diff, res.commandEvent);
+      if (request === fileRequestRef.current) setActivePrFileDiff(res.diff, res.commandEvent);
     } catch (err) {
-      setError(String(err));
+      if (request === fileRequestRef.current) {
+        setActivePrFileDiff(null);
+        setError(String(err));
+      }
     } finally {
-      setDiffLoading(false);
+      if (request === fileRequestRef.current) setDiffLoading(false);
     }
   };
 
@@ -104,9 +115,7 @@ export const PrTabView: React.FC<{
       showToast("success", res.summary);
       await onAfterCheckout();
     } catch (err) {
-      const msg = String(err);
-      setError(msg);
-      showToast("error", msg);
+      setError(String(err));
     } finally {
       setActionBusy(false);
     }
@@ -121,9 +130,7 @@ export const PrTabView: React.FC<{
       showToast("success", res.summary);
       await onAfterWorktreeCreated(targetWtPath);
     } catch (err) {
-      const msg = String(err);
-      setError(msg);
-      showToast("error", msg);
+      setError(String(err));
     } finally {
       setActionBusy(false);
     }
@@ -148,7 +155,7 @@ export const PrTabView: React.FC<{
       <div className="pr-header-card">
         <div className="pr-header-top">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
-            <GitPullRequest size={17} color="#34d399" />
+            <GitPullRequest size={17} color="var(--accent-emerald)" />
             <strong style={{ fontSize: 15 }}>
               #{pr.number} {pr.title}
             </strong>
@@ -201,6 +208,7 @@ export const PrTabView: React.FC<{
               disabled={prDetailLoading}
               onClick={() => onRefreshPr(pr.number)}
               title="Reload PR details & diff"
+              aria-label="Reload pull request"
             >
               <RefreshCw size={13} className={prDetailLoading ? "spin" : undefined} />
             </button>
@@ -283,7 +291,7 @@ export const PrTabView: React.FC<{
                     <div
                       key={f.path}
                       className={`list-item ${selectedFile === f.path ? "active" : ""}`}
-                      onClick={() => void handleSelectFile(f.path)}
+                      {...clickable(() => void handleSelectFile(f.path))}
                     >
                       <span className="mono file-label" style={{ display: "flex", alignItems: "center", gap: 5 }}>
                         <FileDiffIcon size={11} /> {f.path}

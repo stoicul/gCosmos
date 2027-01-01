@@ -8,7 +8,7 @@ use gcosmos_core::{
     PickaxeHit, PrCheckItem, PrDetail,
 };
 
-use crate::{ensure_success, run_git, run_program_with_timeout, GitCliError};
+use crate::{clean_output, ensure_success, run_git, run_program_with_timeout, GitCliError};
 
 // ============================================================================
 // Visual Bisect Detective
@@ -865,21 +865,34 @@ pub fn write_git_config_settings(
 }
 
 pub fn batch_fetch_repos(repo_paths: &[String]) -> Vec<(String, bool, String)> {
-    repo_paths
-        .iter()
-        .map(|p| {
-            let path = Path::new(p);
-            match run_program_with_timeout("git", path, &["fetch", "--all", "--prune"], Duration::from_secs(15)) {
-                Ok((out, _)) if out.status.success() => (p.clone(), true, "Fetched".to_string()),
-                Ok((out, _)) => (
-                    p.clone(),
-                    false,
-                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                ),
-                Err(e) => (p.clone(), false, e.to_string()),
+    let fetch_one = |p: &String| {
+        let fetched = run_program_with_timeout(
+            "git",
+            Path::new(p),
+            &["fetch", "--all", "--prune"],
+            Duration::from_secs(90),
+        );
+        match fetched {
+            Ok((out, _)) if out.status.success() => (p.clone(), true, "Fetched".to_string()),
+            Ok((out, _)) => (p.clone(), false, clean_output(&out.stderr)),
+            Err(e) => (p.clone(), false, e.to_string()),
+        }
+    };
+    // A few at a time: one slow or offline remote should not hold up every other project.
+    let mut results = Vec::with_capacity(repo_paths.len());
+    for group in repo_paths.chunks(4) {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = group.iter().map(|p| scope.spawn(|| fetch_one(p))).collect();
+            for (handle, path) in running.into_iter().zip(group) {
+                results.push(
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| (path.clone(), false, "Fetch crashed".to_string())),
+                );
             }
-        })
-        .collect()
+        });
+    }
+    results
 }
 
 #[cfg(test)]

@@ -2,6 +2,17 @@
 
 All notable changes to **gCosmos** are documented in this file.
 
+## [0.4.2] - 2027-01-01
+
+### Windows: Safety, Conflict Resolver & UI Review
+- Discarding a file saves a Time Machine snapshot first, and an interactive rebase now either finishes completely or leaves the branch as it was.
+- Conflict Resolver: images, binary files and deleted-versus-changed files can be resolved by keeping one side, and a file can only be saved once every conflict is decided.
+- Deleting branches, tags, stashes and worktrees, discarding, merging, rebasing and restacking ask for confirmation first.
+- Failed Git commands keep their message on screen until dismissed. Results that arrive late no longer replace the project, file or pull request picked since.
+- Orbit no longer refreshes in an endless loop. Only parents that were set by hand count as a stack.
+- The first push of a new branch publishes it, and the updater checks the source and size of its download.
+- Improved keyboard use, light themes and windows down to 960 px wide.
+
 ## [macos-v0.4.3] - 2026-12-24
 
 ### Energy & Background CPU/GPU Optimizations

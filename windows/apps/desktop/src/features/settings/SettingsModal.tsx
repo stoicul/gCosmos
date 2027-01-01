@@ -14,6 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { Modal } from "../../components/Modal";
 import type {
   AmbientEffect,
   AppSettings,
@@ -80,6 +81,7 @@ export const SettingsModal: React.FC<{
   const [gitScopeGlobal, setGitScopeGlobal] = useState(true);
   const [gitConfig, setGitConfig] = useState<GitConfigSettings>(EMPTY_GIT_CONFIG);
   const [gitLoading, setGitLoading] = useState(false);
+  const [gitReady, setGitReady] = useState(false);
   const [gitSaving, setGitSaving] = useState(false);
   const [gitError, setGitError] = useState<string | null>(null);
   const [wsPathDraft, setWsPathDraft] = useState("");
@@ -104,10 +106,14 @@ export const SettingsModal: React.FC<{
     if (tab !== "git") return;
     let cancelled = false;
     setGitLoading(true);
+    // Saving values that were never loaded would clear the user's Git configuration.
+    setGitReady(false);
     setGitError(null);
     void readGitConfig(activeProjectRoot, gitScopeGlobal)
       .then((cfg) => {
-        if (!cancelled) setGitConfig(cfg);
+        if (cancelled) return;
+        setGitConfig(cfg);
+        setGitReady(true);
       })
       .catch((err) => {
         if (!cancelled) setGitError(String(err));
@@ -146,18 +152,16 @@ export const SettingsModal: React.FC<{
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
-      <div
-        className="modal-card settings-modal"
-        style={{ width: "min(880px, 94vw)", maxHeight: "88vh" }}
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label="gCosmos Settings"
-      >
+    <Modal
+      label="gCosmos Settings"
+      onClose={() => setSettingsOpen(false)}
+      className="settings-modal"
+      style={{ width: "min(880px, 94vw)", maxHeight: "88vh" }}
+    >
         <div className="topbar" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Settings size={16} color="var(--accent-coral)" />
-            <strong>gCosmos Settings — Git, Themes, Transparency &amp; Modes</strong>
+            <strong>gCosmos Settings</strong>
           </div>
           <button className="btn" onClick={() => setSettingsOpen(false)} aria-label="Close settings" title="Close Settings">
             <X size={14} />
@@ -746,7 +750,7 @@ export const SettingsModal: React.FC<{
                     </div>
 
                     <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                      <button className="btn btn-primary" type="submit" disabled={gitSaving}>
+                      <button className="btn btn-primary" type="submit" disabled={gitSaving || !gitReady}>
                         <Save size={13} />
                         {gitSaving ? "Saving..." : "Save Git Config"}
                       </button>
@@ -837,7 +841,7 @@ export const SettingsModal: React.FC<{
                         title="Remove Space"
                         onClick={() => removeWorkspaceFolder(folder.id)}
                       >
-                        <Trash2 size={13} color="#F43F5E" />
+                        <Trash2 size={13} color="var(--accent-rose)" />
                       </button>
                     </div>
                   ))}
@@ -867,12 +871,16 @@ export const SettingsModal: React.FC<{
                     type="button"
                     className="btn btn-primary"
                     onClick={async () => {
-                      const chosen = await pickFolderDialog(
-                        settings.workspaceFolders[0]?.path
-                      );
-                      if (chosen) {
-                        addWorkspaceFolder(chosen);
-                        onRescanWorkspace();
+                      try {
+                        const chosen = await pickFolderDialog(
+                          settings.workspaceFolders[0]?.path
+                        );
+                        if (chosen) {
+                          addWorkspaceFolder(chosen);
+                          onRescanWorkspace();
+                        }
+                      } catch (err) {
+                        showToast("error", `The folder dialog could not open: ${String(err)}`);
                       }
                     }}
                   >
@@ -1038,7 +1046,6 @@ export const SettingsModal: React.FC<{
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 };

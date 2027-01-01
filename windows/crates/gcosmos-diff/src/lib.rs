@@ -31,13 +31,13 @@ pub fn compute_word_spans(old_line: &str, new_line: &str) -> (Vec<WordSpan>, Vec
     let old_clean = old_line.trim_end_matches('\r');
     let new_clean = new_line.trim_end_matches('\r');
 
-    let old_chars: Vec<(usize, char)> = old_clean.char_indices().collect();
-    let new_chars: Vec<(usize, char)> = new_clean.char_indices().collect();
+    let old_chars: Vec<char> = old_clean.chars().collect();
+    let new_chars: Vec<char> = new_clean.chars().collect();
 
     let mut prefix_chars = 0usize;
     while prefix_chars < old_chars.len()
         && prefix_chars < new_chars.len()
-        && old_chars[prefix_chars].1 == new_chars[prefix_chars].1
+        && old_chars[prefix_chars] == new_chars[prefix_chars]
     {
         prefix_chars += 1;
     }
@@ -45,30 +45,22 @@ pub fn compute_word_spans(old_line: &str, new_line: &str) -> (Vec<WordSpan>, Vec
     let mut suffix_chars = 0usize;
     while suffix_chars + prefix_chars < old_chars.len()
         && suffix_chars + prefix_chars < new_chars.len()
-        && old_chars[old_chars.len() - 1 - suffix_chars].1
-            == new_chars[new_chars.len() - 1 - suffix_chars].1
+        && old_chars[old_chars.len() - 1 - suffix_chars]
+            == new_chars[new_chars.len() - 1 - suffix_chars]
     {
         suffix_chars += 1;
     }
 
-    let make_spans = |text: &str, chars: &[(usize, char)]| -> Vec<WordSpan> {
-        let len = text.len();
+    let utf16_len = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
+    let make_spans = |chars: &[char]| -> Vec<WordSpan> {
+        let len = utf16_len(chars);
         if len == 0 {
             return Vec::new();
         }
-        let pref_byte = if prefix_chars < chars.len() {
-            chars[prefix_chars].0
-        } else {
-            len
-        };
-        let suff_start_char = chars.len().saturating_sub(suffix_chars);
-        let suff_byte = if suff_start_char < chars.len() {
-            chars[suff_start_char].0
-        } else {
-            len
-        };
+        let changed_start = utf16_len(&chars[..prefix_chars]);
+        let changed_end = len - utf16_len(&chars[chars.len() - suffix_chars..]);
 
-        if pref_byte >= suff_byte {
+        if changed_start >= changed_end {
             return vec![WordSpan {
                 start: 0,
                 end: len,
@@ -77,21 +69,21 @@ pub fn compute_word_spans(old_line: &str, new_line: &str) -> (Vec<WordSpan>, Vec
         }
 
         let mut spans = Vec::new();
-        if pref_byte > 0 {
+        if changed_start > 0 {
             spans.push(WordSpan {
                 start: 0,
-                end: pref_byte,
+                end: changed_start,
                 emphasized: false,
             });
         }
         spans.push(WordSpan {
-            start: pref_byte,
-            end: suff_byte,
+            start: changed_start,
+            end: changed_end,
             emphasized: true,
         });
-        if suff_byte < len {
+        if changed_end < len {
             spans.push(WordSpan {
-                start: suff_byte,
+                start: changed_end,
                 end: len,
                 emphasized: false,
             });
@@ -100,8 +92,8 @@ pub fn compute_word_spans(old_line: &str, new_line: &str) -> (Vec<WordSpan>, Vec
     };
 
     (
-        make_spans(old_clean, &old_chars),
-        make_spans(new_clean, &new_chars),
+        make_spans(&old_chars),
+        make_spans(&new_chars),
     )
 }
 
@@ -184,6 +176,9 @@ pub fn parse_unified_diff(path: &str, raw_diff: &str, staged: bool) -> FileDiff 
         };
 
         if raw_line.starts_with("\\ No newline at end of file") {
+            if let Some(last) = hunk.lines.last_mut() {
+                last.no_newline = true;
+            }
             continue;
         }
 
@@ -195,6 +190,7 @@ pub fn parse_unified_diff(path: &str, raw_diff: &str, staged: bool) -> FileDiff 
                 new_line_no: Some(new_cursor),
                 content: rest.to_string(),
                 spans: Vec::new(),
+                no_newline: false,
             });
             new_cursor += 1;
         } else if let Some(rest) = raw_line.strip_prefix('-') {
@@ -205,6 +201,7 @@ pub fn parse_unified_diff(path: &str, raw_diff: &str, staged: bool) -> FileDiff 
                 new_line_no: None,
                 content: rest.to_string(),
                 spans: Vec::new(),
+                no_newline: false,
             });
             old_cursor += 1;
         } else if let Some(rest) = raw_line.strip_prefix(' ') {
@@ -214,6 +211,7 @@ pub fn parse_unified_diff(path: &str, raw_diff: &str, staged: bool) -> FileDiff 
                 new_line_no: Some(new_cursor),
                 content: rest.to_string(),
                 spans: Vec::new(),
+                no_newline: false,
             });
             old_cursor += 1;
             new_cursor += 1;
@@ -271,7 +269,14 @@ pub fn synthesize_untracked_file_diff(path: &str, bytes: &[u8]) -> FileDiff {
             new_line_no: Some((idx + 1) as u32),
             content: (*line).to_string(),
             spans: Vec::new(),
+            no_newline: false,
         });
+    }
+
+    if !text.is_empty() && !text.ends_with('\n') {
+        if let Some(last) = lines.last_mut() {
+            last.no_newline = true;
+        }
     }
 
     let additions = lines.len();
@@ -301,45 +306,94 @@ pub fn synthesize_untracked_file_diff(path: &str, bytes: &[u8]) -> FileDiff {
     }
 }
 
-fn patch_file_headers(file_diff: &FileDiff, hunk: &DiffHunk) -> (String, String) {
-    let old_hdr = if hunk.old_start == 0 && hunk.old_lines == 0 {
-        "--- /dev/null".to_string()
+/// One body line of a patch under construction: prefix, text and "file ends here without newline".
+type PatchLine<'a> = (char, &'a str, bool);
+
+/// A "no newline at end of file" marker is only valid on the last line of its side. When a partial
+/// selection moves such a line away from the end, give it the newline it now needs.
+fn settle_final_newlines(lines: Vec<PatchLine<'_>>) -> Vec<PatchLine<'_>> {
+    let last_old = lines.iter().rposition(|l| l.0 != '+');
+    let last_new = lines.iter().rposition(|l| l.0 != '-');
+    let mut out = Vec::with_capacity(lines.len());
+    for (idx, (prefix, text, no_newline)) in lines.into_iter().enumerate() {
+        let ends_old = no_newline && last_old == Some(idx);
+        let ends_new = no_newline && last_new == Some(idx);
+        match prefix {
+            '-' => out.push(('-', text, ends_old)),
+            '+' => out.push(('+', text, ends_new)),
+            _ if ends_old == ends_new => out.push((' ', text, ends_old)),
+            _ => {
+                out.push(('-', text, ends_old));
+                out.push(('+', text, ends_new));
+            }
+        }
+    }
+    out
+}
+
+fn render_patch(file_diff: &FileDiff, hunk: &DiffHunk, body: Vec<PatchLine<'_>>) -> String {
+    let body = settle_final_newlines(body);
+    let old_count = body.iter().filter(|l| l.0 != '+').count();
+    let new_count = body.iter().filter(|l| l.0 != '-').count();
+
+    // Whether the file itself appears or disappears is recorded in Git's extended header. An
+    // existing but empty file also starts at line 0, so the hunk position alone cannot tell.
+    let file_header = file_diff.raw_patch.split("\n@@ ").next().unwrap_or("");
+    let mode_line = |key: &str| file_header.lines().find(|l| l.starts_with(key));
+    let created = mode_line("new file mode ").filter(|_| old_count == 0);
+    let deleted = mode_line("deleted file mode ").filter(|_| new_count == 0);
+
+    let path = &file_diff.path;
+    // Git ends names containing spaces with a tab so they cannot be mistaken for a timestamp.
+    let name_end = if path.contains(' ') { "\t" } else { "" };
+
+    let mut out = format!("diff --git a/{path} b/{path}\n");
+    if let Some(mode) = created.or(deleted) {
+        out.push_str(mode.trim_end());
+        out.push('\n');
+    }
+    if created.is_some() {
+        out.push_str("--- /dev/null\n");
     } else {
-        format!("--- a/{}", file_diff.old_path.as_deref().unwrap_or(&file_diff.path))
-    };
-    let new_hdr = if hunk.new_start == 0 && hunk.new_lines == 0 {
-        "+++ /dev/null".to_string()
+        out.push_str(&format!("--- a/{path}{name_end}\n"));
+    }
+    if deleted.is_some() {
+        out.push_str("+++ /dev/null\n");
     } else {
-        format!("+++ b/{}", file_diff.path)
-    };
-    (old_hdr, new_hdr)
+        out.push_str(&format!("+++ b/{path}{name_end}\n"));
+    }
+    // Lines are counted from 1 as soon as a side has content.
+    let old_start = if old_count > 0 { hunk.old_start.max(1) } else { hunk.old_start };
+    let new_start = if new_count > 0 { hunk.new_start.max(1) } else { hunk.new_start };
+    out.push_str(&format!(
+        "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+    ));
+    for (prefix, content, no_newline) in body {
+        out.push(prefix);
+        out.push_str(content);
+        out.push('\n');
+        if no_newline {
+            out.push_str("\\ No newline at end of file\n");
+        }
+    }
+    out
 }
 
 pub fn build_hunk_patch(file_diff: &FileDiff, hunk_index: usize) -> Option<String> {
     let hunk = file_diff.hunks.get(hunk_index)?;
-    let (old_hdr, new_hdr) = patch_file_headers(file_diff, hunk);
-    let mut out = String::new();
-    out.push_str(&old_hdr);
-    out.push('\n');
-    out.push_str(&new_hdr);
-    out.push('\n');
-    out.push_str(&format!(
-        "@@ -{},{} +{},{} @@\n",
-        hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
-    ));
-
-    for line in &hunk.lines {
-        let prefix = match line.kind {
-            DiffLineKind::Context => ' ',
-            DiffLineKind::Added => '+',
-            DiffLineKind::Removed => '-',
-        };
-        out.push(prefix);
-        out.push_str(&line.content);
-        out.push('\n');
-    }
-
-    Some(out)
+    let body = hunk
+        .lines
+        .iter()
+        .map(|line| {
+            let prefix = match line.kind {
+                DiffLineKind::Context => ' ',
+                DiffLineKind::Added => '+',
+                DiffLineKind::Removed => '-',
+            };
+            (prefix, line.content.as_str(), line.no_newline)
+        })
+        .collect();
+    Some(render_patch(file_diff, hunk, body))
 }
 
 /// Builds a valid unified patch containing ONLY the selected `+` / `-` line indices within `hunk_index`.
@@ -358,67 +412,26 @@ pub fn build_line_selection_patch(
         return None;
     }
 
-    let mut body_lines: Vec<(char, &str)> = Vec::new();
-    let mut old_count = 0u32;
-    let mut new_count = 0u32;
+    let mut body: Vec<PatchLine<'_>> = Vec::new();
     let mut has_change = false;
 
     for (idx, line) in hunk.lines.iter().enumerate() {
         let is_selected = selected.contains(&idx);
-        match line.kind {
-            DiffLineKind::Context => {
-                body_lines.push((' ', &line.content));
-                old_count += 1;
-                new_count += 1;
-            }
-            DiffLineKind::Added => {
-                if is_selected {
-                    body_lines.push(('+', &line.content));
-                    new_count += 1;
-                    has_change = true;
-                } else if reverse {
-                    // When reversing a staged patch, an unselected '+' already exists in index: keep as context.
-                    body_lines.push((' ', &line.content));
-                    old_count += 1;
-                    new_count += 1;
-                }
-            }
-            DiffLineKind::Removed => {
-                if is_selected {
-                    body_lines.push(('-', &line.content));
-                    old_count += 1;
-                    has_change = true;
-                } else if !reverse {
-                    // Unselected '-' still exists in index/base: keep as context.
-                    body_lines.push((' ', &line.content));
-                    old_count += 1;
-                    new_count += 1;
-                }
-            }
-        }
+        let prefix = match line.kind {
+            DiffLineKind::Context => ' ',
+            DiffLineKind::Added if is_selected => '+',
+            DiffLineKind::Removed if is_selected => '-',
+            // When reversing a staged patch, an unselected '+' already exists in the index.
+            DiffLineKind::Added if reverse => ' ',
+            // When staging, an unselected '-' still exists in the index.
+            DiffLineKind::Removed if !reverse => ' ',
+            _ => continue,
+        };
+        has_change |= prefix != ' ';
+        body.push((prefix, &line.content, line.no_newline));
     }
 
-    if !has_change {
-        return None;
-    }
-
-    let (old_hdr, new_hdr) = patch_file_headers(file_diff, hunk);
-    let mut out = String::new();
-    out.push_str(&old_hdr);
-    out.push('\n');
-    out.push_str(&new_hdr);
-    out.push('\n');
-    out.push_str(&format!(
-        "@@ -{},{} +{},{} @@\n",
-        hunk.old_start, old_count, hunk.new_start, new_count
-    ));
-    for (prefix, content) in body_lines {
-        out.push(prefix);
-        out.push_str(content);
-        out.push('\n');
-    }
-
-    Some(out)
+    has_change.then(|| render_patch(file_diff, hunk, body))
 }
 
 #[cfg(test)]
@@ -480,7 +493,8 @@ index 1111111..2222222 100644
     fn builds_single_hunk_patch() {
         let diff = parse_unified_diff("src/lib.rs", SAMPLE_DIFF, false);
         let patch = build_hunk_patch(&diff, 1).unwrap();
-        assert!(patch.contains("@@ -20,2 +21,2 @@"));
+        // Counts come from the lines themselves, so the patch is valid even if the header was not.
+        assert!(patch.contains("@@ -20,1 +21,1 @@"));
         assert!(patch.contains("-let a = 1;"));
         assert!(patch.contains("+let a = 2;"));
         assert!(!patch.contains("greet"));
@@ -515,5 +529,14 @@ index 1111111..2222222 100644
         assert!(reverse.contains("+extra_a"));
         assert!(reverse.contains(" extra_b"));
         assert!(!reverse.contains("old_line"));
+    }
+
+    #[test]
+    fn word_spans_use_utf16_offsets() {
+        let (old, new) = compute_word_spans("\u{1F680}\u{e9} a!", "\u{1F680}\u{e9} b!");
+        let emphasized = old.iter().find(|s| s.emphasized).unwrap();
+        // The rocket takes two UTF-16 units, the accented letter one, then a space.
+        assert_eq!((emphasized.start, emphasized.end), (4, 5));
+        assert_eq!(new.last().unwrap().end, 6);
     }
 }

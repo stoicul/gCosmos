@@ -155,8 +155,19 @@ pub fn read_conflict_file_detail(
     repo_path: &Path,
     file_path: &str,
 ) -> Result<(ConflictFileDetail, GitCommandEvent), GitCliError> {
-    let working_text = fs::read_to_string(repo_path.join(file_path)).unwrap_or_default();
-    let diff3_text = if working_text.contains("|||||||") {
+    let stage_exists = |stage: u8| {
+        run_git(repo_path, &["cat-file", "-e", &format!(":{stage}:{file_path}")])
+            .is_ok_and(|(o, _)| o.status.success())
+    };
+    let ours_exists = stage_exists(2);
+    let theirs_exists = stage_exists(3);
+    let working_text = fs::read(repo_path.join(file_path))
+        .ok()
+        .filter(|bytes| !bytes.contains(&0))
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    let text_resolvable = working_text.is_some() && ours_exists && theirs_exists;
+    let working_text = working_text.filter(|_| text_resolvable).unwrap_or_default();
+    let diff3_text = if !text_resolvable || working_text.contains("|||||||") {
         working_text
     } else {
         try_synthesize_diff3(repo_path, file_path).unwrap_or(working_text)
@@ -185,6 +196,9 @@ pub fn read_conflict_file_detail(
             path: file_path.to_string(),
             segments,
             conflict_count,
+            text_resolvable,
+            ours_exists,
+            theirs_exists,
             ours_blame,
             theirs_blame,
         },
@@ -205,7 +219,17 @@ pub fn save_resolved_conflict(
         });
     }
 
-    fs::write(repo_path.join(file_path), resolved_content.as_bytes()).map_err(|source| {
+    // The editor works with `\n`; keep the line endings the file already uses on disk.
+    let full_path = repo_path.join(file_path);
+    let on_disk = fs::read(&full_path).unwrap_or_default();
+    let crlf = on_disk.windows(2).filter(|w| w == b"\r\n").count();
+    let newlines = on_disk.iter().filter(|b| **b == b'\n').count();
+    let mut content = resolved_content.replace("\r\n", "\n");
+    if crlf * 2 > newlines {
+        content = content.replace('\n', "\r\n");
+    }
+
+    fs::write(&full_path, content.as_bytes()).map_err(|source| {
         GitCliError::Spawn {
             program: format!("write {file_path}"),
             source,
@@ -214,6 +238,32 @@ pub fn save_resolved_conflict(
 
     let (out, ev) = run_git(repo_path, &["add", "--", file_path])?;
     ensure_success(out, ev, &format!("Marked {file_path} resolved"))
+}
+
+/// Resolves a conflict by taking one side of the whole file. This is the only option for binary
+/// files and for files one side deleted.
+pub fn resolve_conflict_with_side(
+    repo_path: &Path,
+    file_path: &str,
+    use_theirs: bool,
+) -> Result<MutationResult, GitCliError> {
+    let (stage, flag, label) = if use_theirs {
+        (3, "--theirs", "theirs")
+    } else {
+        (2, "--ours", "ours")
+    };
+    let spec = format!(":{stage}:{file_path}");
+    let (exists, _) = run_git(repo_path, &["cat-file", "-e", &spec])?;
+    if !exists.status.success() {
+        let (out, ev) = run_git(repo_path, &["rm", "-f", "--", file_path])?;
+        return ensure_success(out, ev, &format!("Resolved {file_path} as deleted ({label})"));
+    }
+    let (out, ev) = run_git(repo_path, &["checkout", flag, "--", file_path])?;
+    if !out.status.success() {
+        return ensure_success(out, ev, "Take side");
+    }
+    let (out, ev) = run_git(repo_path, &["add", "--", file_path])?;
+    ensure_success(out, ev, &format!("Resolved {file_path} with {label}"))
 }
 
 pub fn continue_active_operation(repo_path: &Path) -> Result<MutationResult, GitCliError> {
@@ -282,6 +332,8 @@ pub fn list_rebase_plan(
         &[
             "log",
             "--reverse",
+            "--topo-order",
+            "--no-merges",
             "--format=%H%x09%h%x09%an%x09%s",
             &range,
         ],
@@ -331,132 +383,173 @@ pub fn execute_visual_rebase(
         });
     }
 
+    // The plan must cover exactly the commits being replaced. If it was loaded for another base or
+    // new commits arrived since, running it would silently drop work.
+    let (current, _) = list_rebase_plan(repo_path, onto_ref)?;
+    let planned: HashSet<&str> = items.iter().map(|i| i.oid.as_str()).collect();
+    let expected: HashSet<&str> = current.iter().map(|i| i.oid.as_str()).collect();
+    if planned != expected || items.len() != current.len() {
+        return Err(GitCliError::CommandFailed {
+            command: "visual-rebase".to_string(),
+            exit_code: 1,
+            stderr: format!(
+                "The commits after {onto_ref} are not the ones in this plan. Load the stack again before running it."
+            ),
+        });
+    }
+
+    let (head_out, _) = run_git(repo_path, &["rev-parse", "HEAD"])?;
+    let orig_head = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
     let orig_branch = run_git(repo_path, &["symbolic-ref", "--short", "HEAD"])
         .ok()
         .filter(|(o, _)| o.status.success())
         .map(|(o, _)| String::from_utf8_lossy(&o.stdout).trim().to_string());
 
-    let (co_out, mut last_ev) = run_git(repo_path, &["checkout", "--detach", onto_ref])?;
-    if !co_out.status.success() {
-        return ensure_success(co_out, last_ev, "Detach onto rebase base");
-    }
+    let replayed = replay_rebase_plan(repo_path, onto_ref, items).and_then(|(applied, last_ev)| {
+        let Some(branch) = &orig_branch else {
+            return Ok((applied, last_ev));
+        };
+        let (out, ev) = run_git(repo_path, &["checkout", "-B", branch, "HEAD"])?;
+        ensure_success(out, ev, &format!("Update branch {branch}"))
+            .map(|done| (applied, done.command_event))
+    });
 
+    match replayed {
+        Ok((applied, command_event)) => {
+            let dropped = items
+                .iter()
+                .filter(|i| i.action == RebaseAction::Drop)
+                .count();
+            Ok(MutationResult {
+                ok: true,
+                summary: format!(
+                    "Visual Rebase complete: {applied} resulting commit(s), {dropped} dropped"
+                ),
+                command_event,
+            })
+        }
+        Err(err) => {
+            // All or nothing: the remaining plan only exists in memory, so stopping halfway would
+            // strand the user on a detached HEAD. The tree was clean, so resetting loses nothing.
+            let conflicted = list_conflicted_files(repo_path);
+            let _ = run_git(repo_path, &["reset", "--hard"]);
+            let back: Vec<&str> = match &orig_branch {
+                Some(branch) => vec!["checkout", "-f", branch, "--"],
+                None => vec!["checkout", "-f", "--detach", &orig_head],
+            };
+            let restored = run_git(repo_path, &back).is_ok_and(|(o, _)| o.status.success());
+            let reason = if conflicted.is_empty() {
+                err.to_string()
+            } else {
+                format!("these files conflict in the new order: {}", conflicted.join(", "))
+            };
+            let outcome = if restored {
+                "Nothing was changed; your branch is back where it was.".to_string()
+            } else {
+                format!("Your original commit is {orig_head}; check it out to get back.")
+            };
+            Err(GitCliError::CommandFailed {
+                command: "visual-rebase".to_string(),
+                exit_code: 1,
+                stderr: format!("Rebase stopped: {reason}. {outcome}"),
+            })
+        }
+    }
+}
+
+fn commit_body(repo_path: &Path, oid: &str) -> String {
+    run_git(repo_path, &["log", "-1", "--format=%b", oid])
+        .map(|(o, _)| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The studio edits only the summary line, so keep the commit's description below it.
+fn message_with_body(repo_path: &Path, item: &RebasePlanItem) -> String {
+    let edited = item
+        .new_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&item.summary);
+    let body = commit_body(repo_path, &item.oid);
+    if edited.contains('\n') || body.is_empty() {
+        edited.to_string()
+    } else {
+        format!("{edited}\n\n{body}")
+    }
+}
+
+fn pick_commit(repo_path: &Path, oid: &str) -> Result<GitCommandEvent, GitCliError> {
+    let (out, ev) = run_git(repo_path, &["cherry-pick", "--allow-empty", oid])?;
+    if out.status.success() {
+        return Ok(ev);
+    }
+    // The change may already be part of the new base. Like `git rebase`, skip it then.
+    let nothing_left = list_conflicted_files(repo_path).is_empty()
+        && run_git(repo_path, &["rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD"])
+            .is_ok_and(|(o, _)| o.status.success())
+        && run_git(repo_path, &["diff", "--cached", "--quiet"])
+            .is_ok_and(|(o, _)| o.status.success());
+    if nothing_left {
+        let (skip_out, skip_ev) = run_git(repo_path, &["cherry-pick", "--skip"])?;
+        return ensure_success(skip_out, skip_ev, "Skip empty commit").map(|r| r.command_event);
+    }
+    ensure_success(out, ev, "Pick commit").map(|r| r.command_event)
+}
+
+fn replay_rebase_plan(
+    repo_path: &Path,
+    onto_ref: &str,
+    items: &[RebasePlanItem],
+) -> Result<(usize, GitCommandEvent), GitCliError> {
+    let head = || -> Result<String, GitCliError> {
+        let (o, _) = run_git(repo_path, &["rev-parse", "HEAD"])?;
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let amend = |message: &str| -> Result<GitCommandEvent, GitCliError> {
+        let (out, ev) = run_git_with_stdin(
+            repo_path,
+            &["commit", "--amend", "--allow-empty", "-F", "-"],
+            format!("{message}\n").as_bytes(),
+        )?;
+        ensure_success(out, ev, "Amend commit").map(|r| r.command_event)
+    };
+
+    let (out, ev) = run_git(repo_path, &["checkout", "--detach", onto_ref])?;
+    let mut last_ev = ensure_success(out, ev, "Detach onto rebase base")?.command_event;
     let mut applied = 0usize;
-    let mut dropped = 0usize;
 
     for item in items {
-        match item.action {
-            RebaseAction::Drop => {
-                dropped += 1;
-            }
-            RebaseAction::Pick => {
-                let (out, ev) = run_git(repo_path, &["cherry-pick", &item.oid])?;
-                last_ev = ev;
-                if !out.status.success() {
-                    return ensure_success(out, last_ev, &format!("Rebase pick {}", item.short_oid));
-                }
-                applied += 1;
-            }
-            RebaseAction::Reword => {
-                let (out, ev) = run_git(repo_path, &["cherry-pick", &item.oid])?;
-                last_ev = ev;
-                if !out.status.success() {
-                    return ensure_success(out, last_ev, &format!("Rebase reword {}", item.short_oid));
-                }
-                let msg = item
-                    .new_message
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&item.summary);
-                let (am_out, am_ev) = run_git_with_stdin(
-                    repo_path,
-                    &["commit", "--amend", "-F", "-"],
-                    format!("{msg}\n").as_bytes(),
-                )?;
-                last_ev = am_ev;
-                if !am_out.status.success() {
-                    return ensure_success(am_out, last_ev, "Reword commit message");
-                }
-                applied += 1;
-            }
-            RebaseAction::Fixup => {
-                if applied == 0 {
-                    // First commit cannot fixup into previous plan commit; pick it cleanly.
-                    let (out, ev) = run_git(repo_path, &["cherry-pick", &item.oid])?;
-                    last_ev = ev;
-                    if !out.status.success() {
-                        return ensure_success(out, last_ev, "Rebase pick first commit");
-                    }
-                    applied += 1;
-                } else {
-                    let (out, ev) = run_git(repo_path, &["cherry-pick", "--no-commit", &item.oid])?;
-                    last_ev = ev;
-                    if !out.status.success() {
-                        return ensure_success(out, last_ev, &format!("Rebase fixup {}", item.short_oid));
-                    }
-                    let (am_out, am_ev) =
-                        run_git(repo_path, &["commit", "--amend", "--no-edit"])?;
-                    last_ev = am_ev;
-                    if !am_out.status.success() {
-                        return ensure_success(am_out, last_ev, "Amend fixup commit");
-                    }
-                }
-            }
-            RebaseAction::Squash => {
-                if applied == 0 {
-                    let (out, ev) = run_git(repo_path, &["cherry-pick", &item.oid])?;
-                    last_ev = ev;
-                    if !out.status.success() {
-                        return ensure_success(out, last_ev, "Rebase pick first commit");
-                    }
-                    applied += 1;
-                } else {
-                    let prev_msg = run_git(repo_path, &["log", "-1", "--format=%B"])
-                        .ok()
-                        .map(|(o, _)| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                        .unwrap_or_default();
-                    let (out, ev) = run_git(repo_path, &["cherry-pick", "--no-commit", &item.oid])?;
-                    last_ev = ev;
-                    if !out.status.success() {
-                        return ensure_success(out, last_ev, &format!("Rebase squash {}", item.short_oid));
-                    }
-                    let extra = item
-                        .new_message
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&item.summary);
-                    let combined = format!("{prev_msg}\n\n{extra}\n");
-                    let (am_out, am_ev) = run_git_with_stdin(
-                        repo_path,
-                        &["commit", "--amend", "-F", "-"],
-                        combined.as_bytes(),
-                    )?;
-                    last_ev = am_ev;
-                    if !am_out.status.success() {
-                        return ensure_success(am_out, last_ev, "Amend squashed commit");
-                    }
-                }
-            }
+        // The first kept commit has nothing to fold into, so it is picked as is.
+        let folds = applied > 0
+            && matches!(item.action, RebaseAction::Fixup | RebaseAction::Squash);
+        if item.action == RebaseAction::Drop {
+            continue;
         }
+        if folds {
+            let (msg_out, _) = run_git(repo_path, &["log", "-1", "--format=%B"])?;
+            let mut message = String::from_utf8_lossy(&msg_out.stdout).trim().to_string();
+            let (out, ev) = run_git(repo_path, &["cherry-pick", "--no-commit", &item.oid])?;
+            ensure_success(out, ev, &format!("Fold {}", item.short_oid))?;
+            if item.action == RebaseAction::Squash {
+                message = format!("{message}\n\n{}", message_with_body(repo_path, item));
+            }
+            last_ev = amend(&message)?;
+            continue;
+        }
+
+        let before = head()?;
+        last_ev = pick_commit(repo_path, &item.oid)?;
+        if head()? == before {
+            continue;
+        }
+        if item.action == RebaseAction::Reword {
+            last_ev = amend(&message_with_body(repo_path, item))?;
+        }
+        applied += 1;
     }
 
-    if let Some(branch) = orig_branch {
-        let (b_out, b_ev) = run_git(repo_path, &["checkout", "-B", &branch, "HEAD"])?;
-        last_ev = b_ev;
-        if !b_out.status.success() {
-            return ensure_success(b_out, last_ev, &format!("Update branch {branch}"));
-        }
-    }
-
-    Ok(MutationResult {
-        ok: true,
-        summary: format!(
-            "Visual Rebase complete: {applied} resulting commit(s), {dropped} dropped"
-        ),
-        command_event: last_ev,
-    })
+    Ok((applied, last_ev))
 }
 
 // ============================================================================
@@ -752,6 +845,96 @@ mod tests {
             "fixup! feat: alpha"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn commit(dir: &Path, path: &str, text: &str, msg: &str, body: Option<&str>) {
+        fs::write(dir.join(path), text).unwrap();
+        stage_files(dir, &[path.to_string()]).unwrap();
+        create_commit(dir, msg, body, false).unwrap();
+    }
+
+    fn head_state(dir: &Path) -> (String, String) {
+        let read = |args: &[&str]| {
+            let (o, _) = run_git(dir, args).unwrap();
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        (read(&["symbolic-ref", "--short", "HEAD"]), read(&["rev-parse", "HEAD"]))
+    }
+
+    #[test]
+    fn conflicting_or_stale_rebase_plans_leave_the_branch_untouched() {
+        let dir = make_repo("rebase_undo");
+        commit(&dir, "f.txt", "0\n", "root", None);
+        commit(&dir, "f.txt", "1\n", "first", None);
+        commit(&dir, "f.txt", "2\n", "second", None);
+        let before = head_state(&dir);
+
+        let (mut plan, _) = list_rebase_plan(&dir, "HEAD~2").unwrap();
+        plan.swap(0, 1);
+        let err = execute_visual_rebase(&dir, "HEAD~2", &plan).unwrap_err().to_string();
+        assert!(err.contains("f.txt"), "{err}");
+        assert_eq!(head_state(&dir), before);
+        assert_eq!(detect_active_operation(&dir), ActiveOperation::None);
+
+        // The base was edited after loading: two planned commits, but only one is being replaced.
+        assert!(execute_visual_rebase(&dir, "HEAD~1", &plan).is_err());
+        assert_eq!(head_state(&dir), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebase_keeps_descriptions_and_skips_changes_already_in_the_base() {
+        let dir = make_repo("rebase_body");
+        commit(&dir, "f.txt", "0\n", "root", None);
+        create_branch(&dir, "topic", None, true).unwrap();
+        commit(&dir, "same.txt", "same\n", "already upstream", None);
+        commit(&dir, "a.txt", "a\n", "add a", Some("Why a matters"));
+        commit(&dir, "b.txt", "b\n", "add b", Some("Why b matters"));
+        run_git(&dir, &["checkout", "main"]).unwrap();
+        commit(&dir, "same.txt", "same\n", "same change on main", None);
+        run_git(&dir, &["checkout", "topic"]).unwrap();
+
+        let (mut plan, _) = list_rebase_plan(&dir, "main").unwrap();
+        plan[1].action = RebaseAction::Reword;
+        plan[1].new_message = Some("add a, reworded".to_string());
+        plan[2].action = RebaseAction::Squash;
+        execute_visual_rebase(&dir, "main", &plan).unwrap();
+
+        let (log, _) = run_git(&dir, &["log", "--format=%B", "main..topic"]).unwrap();
+        let text = String::from_utf8_lossy(&log.stdout).to_string();
+        for expected in ["add a, reworded", "Why a matters", "add b", "Why b matters"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        let (n, _) = run_git(&dir, &["rev-list", "--count", "main..topic"]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&n.stdout).trim(), "1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolving_keeps_crlf_and_offers_whole_sides_for_deleted_files() {
+        let dir = make_repo("sides");
+        run_git(&dir, &["config", "core.autocrlf", "false"]).unwrap();
+        commit(&dir, "crlf.txt", "a\r\nb\r\n", "base", None);
+        commit(&dir, "gone.txt", "1\n", "base 2", None);
+        create_branch(&dir, "other", None, true).unwrap();
+        commit(&dir, "crlf.txt", "a\r\ntheirs\r\n", "theirs", None);
+        commit(&dir, "gone.txt", "2\n", "edit gone", None);
+        run_git(&dir, &["checkout", "main"]).unwrap();
+        commit(&dir, "crlf.txt", "a\r\nours\r\n", "ours", None);
+        run_git(&dir, &["rm", "gone.txt"]).unwrap();
+        create_commit(&dir, "delete gone", None, false).unwrap();
+        let _ = run_git(&dir, &["merge", "other"]);
+
+        save_resolved_conflict(&dir, "crlf.txt", "a\nboth\n").unwrap();
+        assert_eq!(fs::read(dir.join("crlf.txt")).unwrap(), b"a\r\nboth\r\n");
+
+        let (detail, _) = read_conflict_file_detail(&dir, "gone.txt").unwrap();
+        assert!(!detail.text_resolvable && !detail.ours_exists && detail.theirs_exists);
+        resolve_conflict_with_side(&dir, "gone.txt", false).unwrap();
+        assert!(!dir.join("gone.txt").exists());
+        assert!(list_conflicted_files(&dir).is_empty());
+        continue_active_operation(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

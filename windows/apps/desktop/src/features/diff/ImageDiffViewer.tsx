@@ -18,6 +18,7 @@ export function ImageDiffViewer({ image }: { image: ImageDiffData }) {
               key={m}
               className={`btn ${mode === m ? "btn-active" : ""}`}
               style={{ padding: "3px 8px", fontSize: 11, textTransform: "capitalize" }}
+              aria-pressed={mode === m}
               onClick={() => setMode(m)}
             >
               {m === "side" ? "Side-by-Side" : m === "wipe" ? "Wipe Slider" : "Onion-Skin"}
@@ -48,14 +49,19 @@ export function ImageDiffViewer({ image }: { image: ImageDiffData }) {
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+            <label className="image-slider">
+              <span>Before</span>
             <input
               type="range"
               min={0}
               max={100}
               value={slider}
               onChange={(e) => setSlider(Number(e.target.value))}
-              style={{ width: 320 }}
+              aria-label={mode === "wipe" ? "Share of the new image shown" : "Opacity of the new image"}
+              style={{ width: 320, maxWidth: "50vw" }}
             />
+              <span>After</span>
+            </label>
             <div style={{ position: "relative", display: "inline-block", border: "1px solid var(--border-subtle)", borderRadius: 8, overflow: "hidden" }}>
               {image.oldDataUrl && (
                 <img src={image.oldDataUrl} alt="Old" style={{ display: "block", maxHeight: 400 }} />

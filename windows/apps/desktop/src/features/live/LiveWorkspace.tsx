@@ -15,6 +15,7 @@ import {
   Radio,
   Terminal,
 } from "lucide-react";
+import { clickable } from "../../components/a11y";
 import type {
   BranchNetSummary,
   BranchRef,
@@ -233,7 +234,7 @@ export const LiveWorkspace: React.FC<{
               type="button"
               className="btn-icon"
               title={liveCheckoutsExpanded ? "Collapse Active Checkouts" : "Expand Active Checkouts"}
-              style={{ gap: 5, fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", color: "var(--text-muted)" }}
+              style={{ width: "auto", padding: "0 4px", whiteSpace: "nowrap", gap: 5, fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", color: "var(--text-muted)" }}
               onClick={() => setLiveCheckoutsExpanded(!liveCheckoutsExpanded)}
             >
               {liveCheckoutsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -258,7 +259,7 @@ export const LiveWorkspace: React.FC<{
                   fontSize: 10.5,
                   borderColor: "rgba(16, 185, 129, 0.55)",
                   background: "rgba(16, 185, 129, 0.14)",
-                  color: "#34d399",
+                  color: "var(--accent-emerald)",
                 }}
                 onClick={() => {
                   const t = recentActivityTarget;
@@ -270,7 +271,7 @@ export const LiveWorkspace: React.FC<{
                 }}
                 title="Jump to actively changing project & worktree"
               >
-                <span className="pr-check-dot" style={{ background: "#34d399" }} />
+                <span className="pr-check-dot" style={{ background: "var(--accent-emerald)" }} />
                 <span>Active: {recentActivityTarget.label}</span>
                 <ArrowRight size={10} />
               </button>
@@ -285,7 +286,7 @@ export const LiveWorkspace: React.FC<{
                 fontSize: 10.5,
                 borderColor: liveFollowEnabled ? "rgba(16, 185, 129, 0.55)" : undefined,
                 background: liveFollowEnabled ? "rgba(16, 185, 129, 0.14)" : undefined,
-                color: liveFollowEnabled ? "#34d399" : undefined,
+                color: liveFollowEnabled ? "var(--accent-emerald)" : undefined,
               }}
               title={
                 liveFollowEnabled
@@ -296,7 +297,7 @@ export const LiveWorkspace: React.FC<{
             >
               <span
                 className="pr-check-dot"
-                style={{ background: liveFollowEnabled ? "#34d399" : "#64748b" }}
+                style={{ background: liveFollowEnabled ? "var(--accent-emerald)" : "var(--text-muted)" }}
               />
               <span>Live Follow</span>
             </button>
@@ -330,16 +331,16 @@ export const LiveWorkspace: React.FC<{
                     <div
                       key={wt.path}
                       className={`live-checkout-pill ${selected ? "active" : ""} ${wtLive ? "is-live" : ""}`}
-                      onClick={() =>
+                      {...clickable(() =>
                         onSelectTab(
                           projectRoot,
                           wt.isMain ? { kind: "main" } : { kind: "worktree", path: wt.path }
                         )
-                      }
+                      )}
                       title={wt.path}
                     >
                       {wtLive ? (
-                        <span className="pr-check-dot" style={{ background: "#34d399" }} />
+                        <span className="pr-check-dot" style={{ background: "var(--accent-emerald)" }} />
                       ) : wt.isMain ? (
                         <Home size={10} color="var(--accent-coral)" />
                       ) : (
@@ -347,7 +348,7 @@ export const LiveWorkspace: React.FC<{
                       )}
                       <span className="live-checkout-label">{label}</span>
                       {(wt.dirtyCount ?? 0) > 0 && (
-                        <span className="mono" style={{ fontSize: 10, fontWeight: 700, color: "#fb923c" }}>
+                        <span className="mono" style={{ fontSize: 10, fontWeight: 700, color: "var(--accent-coral)" }}>
                           {wt.dirtyCount}M
                         </span>
                       )}
@@ -370,11 +371,11 @@ export const LiveWorkspace: React.FC<{
                 <div
                   key={b.fullName}
                   className={`live-checkout-pill ${b.isHead ? "active" : ""} ${isBranchLive ? "is-live" : ""}`}
-                  onClick={() => !b.isHead && onCheckoutBranch(b.name)}
+                  {...clickable(() => !b.isHead && onCheckoutBranch(b.name))}
                   title={b.isHead ? `Current branch (${b.name})` : `Click to checkout ${b.name}`}
                 >
                   {isBranchLive ? (
-                    <span className="pr-check-dot" style={{ background: "#34d399" }} />
+                    <span className="pr-check-dot" style={{ background: "var(--accent-emerald)" }} />
                   ) : (
                     <GitBranch size={10} color={b.isHead ? "var(--accent-coral)" : "var(--text-secondary)"} />
                   )}
@@ -387,6 +388,12 @@ export const LiveWorkspace: React.FC<{
                 </div>
                 );
               })}
+
+              {visibleBranches.length > 16 && (
+                <span className="hint-text" title="The History view lists every branch">
+                  +{visibleBranches.length - 16} more in History
+                </span>
+              )}
 
               {visibleWorktrees.length === 0 && visibleBranches.length === 0 && (
                 <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
@@ -406,7 +413,7 @@ export const LiveWorkspace: React.FC<{
                 <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
                   <span
                     className="pr-check-dot"
-                    style={{ background: isLive ? "#34d399" : "var(--accent-coral)" }}
+                    style={{ background: isLive ? "var(--accent-emerald)" : "var(--accent-coral)" }}
                   />
                   <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {summary?.headRef ?? "Detached HEAD"}
@@ -464,7 +471,7 @@ export const LiveWorkspace: React.FC<{
                 {matchingPr && (
                   <button
                     className="btn"
-                    style={{ padding: "3px 8px", fontSize: 11, color: "#34d399" }}
+                    style={{ padding: "3px 8px", fontSize: 11, color: "var(--accent-emerald)" }}
                     onClick={() => onOpenPr(matchingPr.number)}
                   >
                     <GitPullRequest size={11} /> PR #{matchingPr.number}
@@ -494,7 +501,7 @@ export const LiveWorkspace: React.FC<{
                       return (
                         <div className="card">
                           <div className="muted-empty" style={{ padding: 0 }}>
-                            Working tree is clean — watching for live file changes...
+                            No uncommitted changes. New edits show up here as they happen.
                           </div>
                         </div>
                       );
@@ -519,7 +526,7 @@ export const LiveWorkspace: React.FC<{
                           <div
                             key={f.path}
                             className={`list-item ${isSel ? "active" : ""}`}
-                            onClick={() => onPick(f.path)}
+                            {...clickable(() => onPick(f.path))}
                             onDoubleClick={(e) => {
                               if (commitOid && onOpenCommitFileFullModal) {
                                 e.stopPropagation();
@@ -551,8 +558,8 @@ export const LiveWorkspace: React.FC<{
                               </div>
                             </div>
                             <span className="mono" style={{ fontSize: 10.5, flexShrink: 0 }}>
-                              {f.additions > 0 && <span style={{ color: "#34D399" }}>+{f.additions} </span>}
-                              {f.deletions > 0 && <span style={{ color: "#F43F5E" }}>-{f.deletions}</span>}
+                              {f.additions > 0 && <span style={{ color: "var(--accent-emerald)" }}>+{f.additions} </span>}
+                              {f.deletions > 0 && <span style={{ color: "var(--accent-rose)" }}>-{f.deletions}</span>}
                             </span>
                           </div>
                         );
@@ -574,7 +581,7 @@ export const LiveWorkspace: React.FC<{
                             >
                               By Commit
                             </button>
-                            <span className="mono" style={{ marginLeft: "auto", fontSize: 10.5, color: "#34D399", fontWeight: 600 }}>
+                            <span className="mono" style={{ marginLeft: "auto", fontSize: 10.5, color: "var(--accent-emerald)", fontWeight: 600 }}>
                               +{branchNetSummary.totalAdditions} -{branchNetSummary.totalDeletions}
                             </span>
                           </div>
@@ -630,7 +637,7 @@ export const LiveWorkspace: React.FC<{
                                 <div
                                   key={row.commit.oid}
                                   className={`list-item ${isCommitSel ? "active" : ""}`}
-                                  onClick={() => onSelectCommit(row.commit.oid)}
+                                  {...clickable(() => onSelectCommit(row.commit.oid))}
                                   style={{ padding: "5px 7px", gap: 6 }}
                                 >
                                   <span className="mono" style={{ color: isCommitSel ? "var(--accent-coral)" : "var(--text-secondary)", fontWeight: 600, fontSize: 10.5 }}>
@@ -665,7 +672,7 @@ export const LiveWorkspace: React.FC<{
                         <div
                           key={`${file.staged ? "s" : "u"}:${file.path}`}
                           className={`list-item ${isSelected ? "active" : ""} ${isFileLive ? "live-lit" : ""}`}
-                          onClick={() => onSelectFile(file)}
+                          {...clickable(() => onSelectFile(file))}
                           style={{
                             padding: "6px 8px",
                             border: isFileLive ? "1px solid rgba(52, 211, 153, 0.7)" : "1px solid var(--border-subtle)",
@@ -718,15 +725,15 @@ export const LiveWorkspace: React.FC<{
                       <div
                         key={ev.id}
                         className="live-event-item"
-                        onClick={() => onJumpWorktree(ev)}
+                        {...clickable(() => onJumpWorktree(ev))}
                         title={`Jump to ${ev.worktreeLabel}`}
                       >
                         <div style={{ marginTop: 2 }}>
-                          {ev.kind === "worktreeCreated" && <Layers size={12} color="#A855F7" />}
-                          {ev.kind === "filesChanged" && <Pencil size={12} color="#FBBF24" />}
-                          {ev.kind === "commitLanded" && <CheckCircle2 size={12} color="#34D399" />}
-                          {ev.kind === "branchSwitched" && <GitBranch size={12} color="#38BDF8" />}
-                          {ev.kind === "prUpdated" && <GitPullRequest size={12} color="#10B981" />}
+                          {ev.kind === "worktreeCreated" && <Layers size={12} color="var(--accent-violet)" />}
+                          {ev.kind === "filesChanged" && <Pencil size={12} color="var(--accent-amber)" />}
+                          {ev.kind === "commitLanded" && <CheckCircle2 size={12} color="var(--accent-emerald)" />}
+                          {ev.kind === "branchSwitched" && <GitBranch size={12} color="var(--accent-sky)" />}
+                          {ev.kind === "prUpdated" && <GitPullRequest size={12} color="var(--accent-emerald)" />}
                         </div>
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
@@ -769,7 +776,7 @@ export const LiveWorkspace: React.FC<{
                     borderBottom: "1px solid var(--border-subtle)",
                   }}
                 >
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 600, color: "#34D399" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 600, color: "var(--accent-emerald)" }}>
                     <Radio size={12} /> Streaming Live Diff
                   </span>
                   <button
@@ -820,7 +827,7 @@ export const LiveWorkspace: React.FC<{
                     <span>Overall Branch Diff</span>
                   )}
                 </span>
-                <span className="mono" style={{ fontSize: 11, color: "#34D399", flexShrink: 0 }}>
+                <span className="mono" style={{ fontSize: 11, color: "var(--accent-emerald)", flexShrink: 0 }}>
                   +{branchFileDiff.additions} -{branchFileDiff.deletions}
                 </span>
               </div>
@@ -864,7 +871,7 @@ export const LiveWorkspace: React.FC<{
                     <span>Committed Diff</span>
                   )}
                 </span>
-                <span className="mono" style={{ fontSize: 11, color: "#34D399", flexShrink: 0 }}>
+                <span className="mono" style={{ fontSize: 11, color: "var(--accent-emerald)", flexShrink: 0 }}>
                   +{commitFileDiff.additions} -{commitFileDiff.deletions}
                 </span>
               </div>
@@ -881,10 +888,10 @@ export const LiveWorkspace: React.FC<{
             </div>
           ) : (
             <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center" }}>
-              <Radio size={28} color="#34D399" />
+              <Radio size={28} color="var(--accent-emerald)" />
               <strong style={{ fontSize: 14 }}>Live Code View Ready</strong>
               <div style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: 360 }}>
-                Select a modified file on the left, or start editing in any worktree or terminal — live diffs stream here automatically.
+                Select a changed file on the left, or start editing. The diff appears here by itself.
               </div>
             </div>
           )}

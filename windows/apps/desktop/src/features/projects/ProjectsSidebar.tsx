@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { pickFolderDialog } from "../../bridge/gcosmosBridge";
+import { clickable } from "../../components/a11y";
 import type { ProjectTabRef, RepoSummary, WorkspaceFolder } from "../../bridge/types";
 import { useAppStore } from "../../stores/appStore";
 import {
@@ -57,7 +58,7 @@ function relativeSubfolderHint(repoRoot: string, folderRoot: string): string | n
 export const ProjectsSidebar: React.FC<{
   onSelectProject: (rootPath: string) => void;
   onSelectTab: (projectRoot: string, tab: ProjectTabRef) => void;
-  onRescanWorkspace: () => void;
+  onRescanWorkspace: () => Promise<void> | void;
 }> = ({ onSelectProject, onRescanWorkspace }) => {
   const workspaceRepos = useAppStore((s) => s.workspaceRepos);
   const reposByFolderId = useAppStore((s) => s.reposByFolderId);
@@ -179,11 +180,13 @@ export const ProjectsSidebar: React.FC<{
   );
 
   const handleAddSpace = async () => {
-    const chosen = await pickFolderDialog(settings.workspaceFolders[0]?.path);
-    if (chosen) {
+    try {
+      const chosen = await pickFolderDialog(settings.workspaceFolders[0]?.path);
+      if (!chosen) return;
       addWorkspaceFolder(chosen);
-      onRescanWorkspace();
-    } else {
+      await handleRescan();
+    } catch {
+      // Without the system folder dialog the path can still be typed in Settings.
       setSettingsOpen(true, "git");
     }
   };
@@ -210,7 +213,7 @@ export const ProjectsSidebar: React.FC<{
   const handleRescan = async () => {
     setRescanning(true);
     try {
-      await Promise.resolve(onRescanWorkspace());
+      await onRescanWorkspace();
     } finally {
       setRescanning(false);
     }
@@ -275,7 +278,7 @@ export const ProjectsSidebar: React.FC<{
           onContextMenu={(e) => openPopoverFor(e, repo.rootPath, repo.repoName)}
           style={{
             ...(isActive
-              ? { borderColor: isLiveRepo ? "#34d399" : resolved.accentPrimary }
+              ? { borderColor: isLiveRepo ? "var(--accent-emerald)" : resolved.accentPrimary }
               : isLiveRepo
                 ? { borderColor: "rgba(52, 211, 153, 0.6)" }
                 : {}),
@@ -284,7 +287,7 @@ export const ProjectsSidebar: React.FC<{
         >
           <span
             className="project-color-dot"
-            style={{ background: isLiveRepo ? "#34d399" : resolved.accentPrimary }}
+            style={{ background: isLiveRepo ? "var(--accent-emerald)" : resolved.accentPrimary }}
           />
           <span className="rail-initials">
             {repo.repoName.slice(0, 2).toUpperCase()}
@@ -297,7 +300,7 @@ export const ProjectsSidebar: React.FC<{
       <aside className="projects-sidebar-collapsed" aria-label="Collapsed Projects Rail">
         <button
           className="btn-icon"
-          title="Expand Projects Sidebar (Ctrl+B)"
+          title="Expand Projects Sidebar (Ctrl+B)" aria-label="Expand Projects Sidebar (Ctrl+B)"
           onClick={toggleSidebarCollapsed}
         >
           <PanelLeftOpen size={15} />
@@ -522,21 +525,22 @@ export const ProjectsSidebar: React.FC<{
       <div key={rowKey} className="project-group">
         <div
           className={`project-row ${isActive ? "active" : ""} ${isLiveRepo ? "live-lit" : ""}`}
-          onClick={() => onSelectProject(repo.rootPath)}
+          {...clickable(() => onSelectProject(repo.rootPath))}
+          aria-current={isActive || undefined}
           onContextMenu={(e) => {
             setSpaceCtxMenu(null);
             openPopoverFor(e, repo.rootPath, repo.repoName);
           }}
           title={`${repo.rootPath}\nRight-click to customize colors & theme`}
           style={{
-            ...(isActive ? { borderColor: isLiveRepo ? "#34d399" : resolved.accentPrimary } : {}),
+            ...(isActive ? { borderColor: isLiveRepo ? "var(--accent-emerald)" : resolved.accentPrimary } : {}),
             ...(dimmed && !isActive ? { opacity: 0.82 } : {}),
           }}
         >
           <div className="project-row-top">
             <span
               className="project-color-dot"
-              style={{ background: isLiveRepo ? "#34d399" : resolved.accentPrimary }}
+              style={{ background: isLiveRepo ? "var(--accent-emerald)" : resolved.accentPrimary }}
               title={isLiveRepo ? "Live activity detected" : "Project accent"}
             />
             <span className="project-row-name">{repo.repoName}</span>
@@ -565,7 +569,7 @@ export const ProjectsSidebar: React.FC<{
             <div className="project-row-actions">
               <button
                 className="btn-icon"
-                title="Customize Project Theme & Colors"
+                title="Customize Project Theme & Colors" aria-label="Customize Project Theme & Colors"
                 onClick={(e) => {
                   e.stopPropagation();
                   setSpaceCtxMenu(null);
@@ -652,29 +656,29 @@ export const ProjectsSidebar: React.FC<{
         <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
           <button
             className="btn-icon"
-            title="Add Space / Workspace Folder"
+            title="Add Space / Workspace Folder" aria-label="Add Space / Workspace Folder"
             onClick={() => void handleAddSpace()}
           >
             <FolderPlus size={13} />
           </button>
           <button
             className="btn-icon"
-            title="Clone or Initialize Repo"
+            title="Clone or Initialize Repo" aria-label="Clone or Initialize Repo"
             onClick={() => setCloneInitOpen(true)}
           >
             <Plus size={13} />
           </button>
           <button
             className="btn-icon"
-            title="Rescan Workspace"
+            title="Rescan Workspace" aria-label="Rescan Workspace"
             disabled={rescanning}
             onClick={() => void handleRescan()}
           >
-            <RefreshCw size={12} />
+            <RefreshCw size={12} className={rescanning ? "spin" : undefined} />
           </button>
           <button
             className="btn-icon"
-            title="Collapse Projects Sidebar (Ctrl+B)"
+            title="Collapse Projects Sidebar (Ctrl+B)" aria-label="Collapse Projects Sidebar (Ctrl+B)"
             onClick={toggleSidebarCollapsed}
           >
             <PanelLeftClose size={14} />
@@ -686,6 +690,7 @@ export const ProjectsSidebar: React.FC<{
         <Search size={12} color="var(--text-muted)" />
         <input
           className="projects-search-input"
+          aria-label="Filter projects"
           placeholder="Filter projects..."
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -752,7 +757,8 @@ export const ProjectsSidebar: React.FC<{
             <div key={folder.id} className="space-group">
               <div
                 className={`space-group-header ${isSpaceLive ? "live-lit" : ""}`}
-                onClick={() => toggleWorkspaceFolderCollapsed(folder.id)}
+                {...clickable(() => toggleWorkspaceFolderCollapsed(folder.id))}
+                aria-expanded={isOpen}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -771,8 +777,8 @@ export const ProjectsSidebar: React.FC<{
               >
                 <div className="space-group-title-wrap">
                   {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                  <FolderTree size={12} color={isSpaceLive ? "#34d399" : "var(--accent-coral)"} />
-                  <span className="space-group-name" style={isSpaceLive ? { color: "#34d399" } : undefined}>
+                  <FolderTree size={12} color={isSpaceLive ? "var(--accent-emerald)" : "var(--accent-coral)"} />
+                  <span className="space-group-name" style={isSpaceLive ? { color: "var(--accent-emerald)" } : undefined}>
                     {folder.name}
                   </span>
                 </div>
@@ -780,7 +786,7 @@ export const ProjectsSidebar: React.FC<{
                   {isSpaceLive && (
                     <span
                       className="pr-check-dot"
-                      style={{ background: "#34d399" }}
+                      style={{ background: "var(--accent-emerald)" }}
                       title="Space has live activity"
                     />
                   )}
@@ -817,7 +823,8 @@ export const ProjectsSidebar: React.FC<{
           <div className="space-group">
             <div
               className="space-group-header"
-              onClick={() => setInactiveCollapsed((v) => !v)}
+              {...clickable(() => setInactiveCollapsed((v) => !v))}
+              aria-expanded={isInactiveOpen}
               title={`Projects with no updates in over ${INACTIVE_CUTOFF_DAYS} days — click to ${
                 isInactiveOpen ? "collapse" : "expand"
               }`}
@@ -852,7 +859,11 @@ export const ProjectsSidebar: React.FC<{
         )}
 
         {filteredRepos.length === 0 && (
-          <div className="muted-empty">No repositories match filter.</div>
+          <div className="muted-empty">
+            {hasFilter
+              ? `No project matches "${filter.trim()}".`
+              : "No repositories found yet. Add a folder with the button above, or clone one with +."}
+          </div>
         )}
       </div>
 
@@ -910,7 +921,7 @@ export const ProjectsSidebar: React.FC<{
             </button>
             <button
               className="btn"
-              style={{ padding: "4px 8px", fontSize: 11, color: "#f43f5e" }}
+              style={{ padding: "4px 8px", fontSize: 11, color: "var(--accent-rose)" }}
               disabled={settings.workspaceFolders.length <= 1}
               onClick={() => {
                 removeWorkspaceFolder(spaceCtxMenu.folder.id);

@@ -13,6 +13,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { Modal } from "../../components/Modal";
 import type { DiffLine, FileDiff } from "../../bridge/types";
 import type { DiffViewMode } from "../../stores/appStore";
 import { buildSplitPairs, renderDiffLineContent, type SplitPair } from "./DiffViewer";
@@ -159,10 +160,7 @@ export function FullFileDiffModal({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      } else if ((e.ctrlKey || e.metaKey) && e.code === "KeyF") {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyF") {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -170,7 +168,7 @@ export function FullFileDiffModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, []);
 
   const flatUnifiedLines = useMemo<DiffLine[]>(() => {
     if (!diff) return [];
@@ -436,13 +434,11 @@ export function FullFileDiffModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="modal-card full-file-diff-modal"
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-label={`Full file diff for ${filePath}`}
-      >
+    <Modal
+      label={`Full file diff for ${filePath}`}
+      onClose={onClose}
+      className="full-file-diff-modal"
+    >
         <div className="topbar" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <FileCode2 size={16} color="var(--accent-sky)" />
@@ -468,7 +464,7 @@ export function FullFileDiffModal({
             <span className="badge badge-sky">{totalRawCount} lines</span>
           </div>
 
-          <button type="button" className="btn" onClick={onClose} title="Close (Esc)">
+          <button type="button" className="btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={14} />
           </button>
         </div>
@@ -865,7 +861,6 @@ export function FullFileDiffModal({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

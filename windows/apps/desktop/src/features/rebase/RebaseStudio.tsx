@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Play, RefreshCw, Sparkles, Wand2 } from "lucide-react";
+import { confirmAction } from "../../components/ConfirmDialog";
 import type { AbsorbSuggestion, RebaseAction, RebasePlanItem } from "../../bridge/types";
 import { analyzeSmartAbsorb, getRebasePlan } from "../../bridge/gcosmosBridge";
 
@@ -30,18 +31,62 @@ export function RebaseStudio({
   const [absorbBase, setAbsorbBase] = useState("main");
   const [suggestions, setSuggestions] = useState<AbsorbSuggestion[]>([]);
 
-  const loadPlan = async () => {
+  const [loadedBase, setLoadedBase] = useState<string | null>(null);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [analyzed, setAnalyzed] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const requestRef = useRef(0);
+
+  const loadPlan = async (base: string, quiet = false) => {
+    const request = ++requestRef.current;
+    setPlanLoading(true);
     try {
-      const plan = await getRebasePlan(repoPath, ontoRef.trim() || "HEAD~5");
+      const plan = await getRebasePlan(repoPath, base);
+      if (request !== requestRef.current) return;
       setItems(plan);
+      setLoadedBase(base);
     } catch (e) {
-      onError(String(e));
+      if (request !== requestRef.current) return;
+      setItems([]);
+      setLoadedBase(null);
+      // HEAD~5 does not exist in a short history. That is no reason to greet the user with an error.
+      if (!quiet) onError(String(e));
+    } finally {
+      if (request === requestRef.current) setPlanLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadPlan();
+    setSuggestions([]);
+    setAnalyzed(false);
+    setOntoRef("HEAD~5");
+    void loadPlan("HEAD~5", true);
   }, [repoPath]);
+
+  const base = ontoRef.trim();
+  const planIsCurrent = loadedBase !== null && loadedBase === base;
+  const droppedCount = items.filter((i) => i.action === "drop").length;
+  const firstKept = items.find((i) => i.action !== "drop");
+  const planProblem =
+    items.length === 0
+      ? null
+      : !firstKept
+        ? "Every commit is dropped. Keep at least one."
+        : firstKept.action === "squash" || firstKept.action === "fixup"
+          ? "The first kept commit has nothing before it to be combined with. Set it to Pick or Reword."
+          : null;
+
+  const run = async () => {
+    const ok = await confirmAction({
+      title: "Rewrite these commits?",
+      message: `${items.length} commits become ${resultingCount}${
+        droppedCount > 0 ? `, and ${droppedCount} dropped commit(s) disappear from the branch` : ""
+      }. The commits get new ids, so a branch that is already pushed needs a force push afterwards. A snapshot is saved first.`,
+      confirmLabel: "Run rebase",
+      danger: true,
+    });
+    if (ok && (await onExecuteRebase(base, items))) await loadPlan(base, true);
+  };
 
   const moveItem = (from: number, to: number) => {
     if (to < 0 || to >= items.length || from === to) return;
@@ -75,24 +120,41 @@ export function RebaseStudio({
             style={{ flex: 1 }}
             value={ontoRef}
             onChange={(e) => setOntoRef(e.target.value)}
+            aria-label="Base commit or branch"
             placeholder="HEAD~5 or main"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && base) void loadPlan(base);
+            }}
           />
-          <button className="btn" onClick={() => void loadPlan()} disabled={loading}>
-            <RefreshCw size={13} /> Load Stack
+          <button className="btn" onClick={() => void loadPlan(base || "HEAD~5")} disabled={loading || planLoading || !base}>
+            <RefreshCw size={13} className={planLoading ? "spin" : undefined} /> Load Stack
           </button>
           <button
             className="btn btn-primary"
-            disabled={loading || items.length === 0}
-            onClick={() => void onExecuteRebase(ontoRef.trim(), items)}
+            disabled={loading || planLoading || items.length === 0 || !planIsCurrent || planProblem !== null}
+            title={!planIsCurrent ? "Load the stack for this base first" : (planProblem ?? undefined)}
+            onClick={() => void run()}
           >
             <Play size={13} /> Run Rebase
           </button>
         </div>
 
+        {items.length > 0 && !planIsCurrent && (
+          <div className="hint-text">
+            The list below belongs to <span className="mono">{loadedBase}</span>. Load the stack
+            again to use the new base.
+          </div>
+        )}
+        {planIsCurrent && planProblem && <div className="hint-text warn">{planProblem}</div>}
+
         <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
           {items.length === 0 ? (
             <div className="muted-empty">
-              No commits in range <span className="mono">{ontoRef}..HEAD</span>. Adjust Onto Base above.
+              {planLoading
+                ? "Loading commits..."
+                : loadedBase === null
+                  ? "Enter the commit or branch your work starts from, for example main, then click Load Stack."
+                  : `There are no commits after ${loadedBase}. Choose an earlier base above.`}
             </div>
           ) : (
             items.map((item, idx) => (
@@ -102,6 +164,7 @@ export function RebaseStudio({
                 draggable
                 onDragStart={() => setDragIdx(idx)}
                 onDragOver={(e) => e.preventDefault()}
+                onDragEnd={() => setDragIdx(null)}
                 onDrop={() => {
                   if (dragIdx !== null) moveItem(dragIdx, idx);
                   setDragIdx(null);
@@ -116,14 +179,15 @@ export function RebaseStudio({
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                    <button className="btn-icon" onClick={() => moveItem(idx, idx - 1)} title="Move earlier">
+                    <button className="btn-icon" disabled={idx === 0} onClick={() => moveItem(idx, idx - 1)} title="Move earlier" aria-label="Move earlier">
                       <ArrowUp size={12} />
                     </button>
-                    <button className="btn-icon" onClick={() => moveItem(idx, idx + 1)} title="Move later">
+                    <button className="btn-icon" disabled={idx === items.length - 1} onClick={() => moveItem(idx, idx + 1)} title="Move later" aria-label="Move later">
                       <ArrowDown size={12} />
                     </button>
                     <select
                       className="lane-select"
+                      aria-label={`Action for ${item.shortOid}`}
                       value={item.action}
                       onChange={(e) => {
                         const action = e.target.value as RebaseAction;
@@ -176,7 +240,7 @@ export function RebaseStudio({
       <div className="staging-diff-pane" style={{ padding: 12, gap: 10 }}>
         <div className="section-header" style={{ marginBottom: 0 }}>
           <span>Visual Smart Hunk Absorb</span>
-          <Sparkles size={13} color="#A855F7" />
+          <Sparkles size={13} color="var(--accent-violet)" />
         </div>
 
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -188,18 +252,24 @@ export function RebaseStudio({
               className="repo-input"
               value={absorbBase}
               onChange={(e) => setAbsorbBase(e.target.value)}
+              aria-label="Base branch for absorb"
               placeholder="Base branch (e.g. main)"
             />
             <button
               className="btn"
-              disabled={loading}
+              disabled={loading || analyzing}
               onClick={() => {
+                setAnalyzing(true);
                 void analyzeSmartAbsorb(repoPath, absorbBase.trim() || "main")
-                  .then(setSuggestions)
-                  .catch((e) => onError(String(e)));
+                  .then((found) => {
+                    setSuggestions(found);
+                    setAnalyzed(true);
+                  })
+                  .catch((e) => onError(String(e)))
+                  .finally(() => setAnalyzing(false));
               }}
             >
-              <Wand2 size={13} /> Analyze Hunks
+              <Wand2 size={13} /> {analyzing ? "Analyzing..." : "Analyze Hunks"}
             </button>
             <button
               className="btn btn-primary"
@@ -218,7 +288,9 @@ export function RebaseStudio({
         <div style={{ flex: 1, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
           {suggestions.length === 0 ? (
             <div className="muted-empty">
-              Click Analyze Hunks to trace dirty edits to their originating branch commits.
+              {analyzed
+                ? "No matching commits found. Your unstaged edits don't touch lines from commits after this base."
+                : "Click Analyze Hunks to match your unstaged edits with the commits they belong to."}
             </div>
           ) : (
             suggestions.map((s) => (
@@ -229,8 +301,8 @@ export function RebaseStudio({
                   </span>
                   <span className="mono badge">{s.hunkHeader}</span>
                 </div>
-                <div style={{ marginTop: 6, fontSize: 12, color: "#D8B4FE" }}>
-                  ━━▶ Fixup target: <span className="mono badge badge-violet">{s.targetShortOid}</span> {s.targetSummary}
+                <div style={{ marginTop: 6, fontSize: 12, color: "var(--violet-text)" }}>
+                  Goes into: <span className="mono badge badge-violet">{s.targetShortOid}</span> {s.targetSummary}
                 </div>
               </div>
             ))

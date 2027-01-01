@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { History, Plus, RotateCcw, X } from "lucide-react";
+import { Modal } from "../../components/Modal";
 import type { SnapshotEntry } from "../../bridge/types";
 
 export function TimeMachineModal({
@@ -12,23 +14,31 @@ export function TimeMachineModal({
   snapshots: SnapshotEntry[];
   loading: boolean;
   onClose: () => void;
-  onCapture: (label: string) => Promise<void>;
+  onCapture: (label: string) => Promise<boolean>;
   onRestore: (snapshotId: string) => Promise<void>;
 }) {
   const [label, setLabel] = useState("");
 
   const createCheckpoint = async () => {
     const clean = label.trim() || "Manual safety checkpoint";
-    await onCapture(clean);
-    setLabel("");
+    if (await onCapture(clean)) setLabel("");
+  };
+
+  const restore = async (snap: SnapshotEntry) => {
+    const ok = await confirmAction({
+      title: "Restore this snapshot?",
+      message: `"${snap.actionLabel}" from ${new Date(snap.timestampUtc).toLocaleString()} replaces your current files and moves the branch back to ${snap.headOid?.slice(0, 7) ?? "its earlier commit"}. gCosmos saves the current state first, so you can return to it from this list.`,
+      confirmLabel: "Restore",
+      danger: true,
+    });
+    if (ok) await onRestore(snap.id);
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+    <Modal label="Time Machine" onClose={onClose}>
         <div className="topbar" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <History size={16} color="#FB923C" />
+            <History size={16} color="var(--accent-coral)" />
             <strong>Visual Time Machine</strong>
             <span className="badge badge-violet">{snapshots.length} snapshots</span>
           </div>
@@ -41,6 +51,7 @@ export function TimeMachineModal({
           <div className="card" style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input
               className="repo-input"
+              aria-label="Checkpoint label"
               placeholder="Checkpoint label (e.g. Before refactor)..."
               value={label}
               onChange={(e) => setLabel(e.target.value)}
@@ -62,7 +73,7 @@ export function TimeMachineModal({
           </div>
 
           <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-            gCosmos automatically captures a Git-native snapshot (HEAD + Index + Working Tree, including untracked files) before destructive or history-changing operations.
+            gCosmos saves a snapshot of your current commit and all changed files, including untracked ones, before it discards changes or rewrites history. Which files were staged is not saved, so stage them again after a restore.
           </div>
 
           {snapshots.length === 0 ? (
@@ -107,7 +118,7 @@ export function TimeMachineModal({
                 <button
                   className="btn"
                   disabled={loading}
-                  onClick={() => void onRestore(snap.id)}
+                  onClick={() => void restore(snap)}
                   title="Restore HEAD and working tree files to this snapshot"
                 >
                   <RotateCcw size={13} />
@@ -117,7 +128,6 @@ export function TimeMachineModal({
             ))
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

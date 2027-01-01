@@ -28,7 +28,7 @@ use gcosmos_git_cli::{
     merge_branch, open_external_app, open_pr_worktree, pickaxe_search, prune_worktrees,
     pull_current, push_current, read_branch_net_summary, read_commit_detail, read_conflict_file_detail,
     read_file_at_commit, read_git_config_settings, read_image_diff_data, remove_worktree,
-    restack_cascade, revert_commit, save_resolved_conflict, set_stack_parent, stage_all,
+    restack_cascade, resolve_conflict_with_side, revert_commit, save_resolved_conflict, set_stack_parent, stage_all,
     stage_files, unstage_all, unstage_files, update_submodules, write_git_config_settings,
 };
 use gcosmos_git_read::{
@@ -39,6 +39,7 @@ use gcosmos_snapshot::lanes::{
     assign_file_to_lane, commit_lane, delete_lane, load_lanes, quarantined_files, upsert_lane,
 };
 use gcosmos_snapshot::time_machine::{capture_snapshot, list_snapshots, restore_snapshot};
+use gcosmos_snapshot::write_atomic;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -337,15 +338,18 @@ async fn pick_folder_dialog(initial_path: Option<String>) -> Result<Option<Strin
                 .unwrap_or_default()
                 .replace('\'', "''");
             let script = format!(
-                r#"Add-Type -AssemblyName System.Windows.Forms
+                r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
 $dlg.Description = 'Select Space / Workspace Folder for gCosmos'
 $dlg.ShowNewFolderButton = $false
 $initPath = '{init}'
 if ($initPath -and (Test-Path -LiteralPath $initPath)) {{ $dlg.SelectedPath = $initPath }}
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
+$owner = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{
   Write-Output $dlg.SelectedPath
-}}"#
+}}
+$owner.Dispose()"#
             );
             let out = std::process::Command::new("powershell.exe")
                 .creation_flags(0x0800_0000)
@@ -513,7 +517,9 @@ async fn discard_file_cmd(
 ) -> Result<MutationResult, String> {
     run_blocking(move || {
         let path = PathBuf::from(repo_path);
-        let _ = capture_snapshot(&path, &format!("Before discarding {file_path}"));
+        capture_snapshot(&path, &format!("Before discarding {file_path}")).map_err(|e| {
+            format!("Nothing was discarded, because the safety snapshot failed: {e}")
+        })?;
         discard_file(&path, &file_path, is_untracked).map_err(|e| e.to_string())
     })
     .await
@@ -852,6 +858,19 @@ async fn get_conflict_file_cmd(
             detail,
             command_event,
         })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn resolve_conflict_side_cmd(
+    repo_path: String,
+    file_path: String,
+    use_theirs: bool,
+) -> Result<MutationResult, String> {
+    run_blocking(move || {
+        resolve_conflict_with_side(&PathBuf::from(repo_path), &file_path, use_theirs)
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -1263,7 +1282,7 @@ fn save_app_settings_to_disk(settings: &AppSettings) -> Result<(), String> {
     }
     let normalized = settings.clone().normalized();
     let json = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    write_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1337,7 +1356,7 @@ fn apply_native_window_appearance(
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_mode as *const _ as *const c_void,
+            &dark_mode as *const i32 as *const c_void,
             std::mem::size_of::<i32>() as u32,
         );
 
@@ -1483,10 +1502,12 @@ pub fn run() {
                     .icon(icon)
                     .tooltip("Git Cosmos")
                     .menu(&menu)
+                    .show_menu_on_left_click(false)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => {
                             if let Some(win) = app.get_webview_window("main") {
                                 let _ = win.show();
+                                let _ = win.unminimize();
                                 let _ = win.set_focus();
                             }
                         }
@@ -1502,6 +1523,7 @@ pub fn run() {
                         {
                             if let Some(win) = tray.app_handle().get_webview_window("main") {
                                 let _ = win.show();
+                                let _ = win.unminimize();
                                 let _ = win.set_focus();
                             }
                         }
@@ -1558,6 +1580,7 @@ pub fn run() {
             commit_lane_cmd,
             get_conflict_file_cmd,
             resolve_conflict_file_cmd,
+            resolve_conflict_side_cmd,
             continue_operation_cmd,
             abort_operation_cmd,
             get_rebase_plan_cmd,

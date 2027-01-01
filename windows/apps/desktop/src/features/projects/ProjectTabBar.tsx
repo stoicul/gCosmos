@@ -11,16 +11,17 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { clickable } from "../../components/a11y";
 import type { ProjectTabRef } from "../../bridge/types";
 import { useAppStore } from "../../stores/appStore";
 import { normalizeProjectKey, resolveEffectiveAppearance } from "../settings/themes";
 
 function checkStatusColor(checksState: string): string {
   const s = checksState.toUpperCase();
-  if (s.includes("FAIL") || s.includes("ERROR") || s.includes("CANCEL")) return "#f43f5e";
-  if (s.includes("PEND") || s.includes("PROGRESS") || s.includes("QUEUE")) return "#fbbf24";
-  if (s.includes("SUCCESS") || s.includes("PASS")) return "#34d399";
-  return "#64748b";
+  if (s.includes("FAIL") || s.includes("ERROR") || s.includes("CANCEL")) return "var(--accent-rose)";
+  if (s.includes("PEND") || s.includes("PROGRESS") || s.includes("QUEUE")) return "var(--accent-amber)";
+  if (s.includes("SUCCESS") || s.includes("PASS")) return "var(--accent-emerald)";
+  return "var(--text-muted)";
 }
 
 function basename(path: string): string {
@@ -32,7 +33,6 @@ export const ProjectTabBar: React.FC<{
   onSelectTab: (projectRoot: string, tab: ProjectTabRef) => void;
   onRefreshPrs: (projectRoot: string) => void;
   onCreateWorktree: (projectRoot: string, branch: string, wtPath: string) => Promise<boolean>;
-  onRemoveWorktree: (projectRoot: string, wtPath: string) => void;
   onOpenTerminal: (path: string) => void;
 }> = ({
   onSelectTab,
@@ -47,6 +47,7 @@ export const ProjectTabBar: React.FC<{
   const worktreesByProject = useAppStore((s) => s.worktreesByProject);
   const prsByProject = useAppStore((s) => s.prsByProject);
   const prLoadingByProject = useAppStore((s) => s.prLoadingByProject);
+  const prErrorByProject = useAppStore((s) => s.prErrorByProject);
   const activeTabByProject = useAppStore((s) => s.activeTabByProject);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
 
@@ -113,6 +114,7 @@ export const ProjectTabBar: React.FC<{
   const projectName = projectRepo?.repoName ?? basename(activeProjectRoot);
   const mainWorktree = allWorktrees.find((w) => w.isMain);
   const prLoading = Boolean(prLoadingByProject[key]);
+  const prError = prErrorByProject[key] ?? null;
 
   const currentTab: ProjectTabRef = activeTabByProject[key] ?? { kind: "main" };
   const resolved = resolveEffectiveAppearance(
@@ -158,12 +160,11 @@ export const ProjectTabBar: React.FC<{
 
   return (
     <div className="project-tabbar-wrap" ref={barRef}>
-      <div className="project-tabbar" role="tablist" aria-label="Project context and pull requests">
+      <div className="project-tabbar">
         <div className="project-tabs-scroll" style={{ overflow: "visible" }}>
           {/* 1. Main Repo Tab */}
           <button
-            role="tab"
-            aria-selected={currentTab.kind === "main"}
+            aria-current={currentTab.kind === "main" || undefined}
             className={`project-tab ${currentTab.kind === "main" ? "active" : ""}`}
             style={
               currentTab.kind === "main"
@@ -214,7 +215,7 @@ export const ProjectTabBar: React.FC<{
           {activePr && (
             <div
               className="project-tab project-tab-pr active"
-              style={{ borderBottomColor: "#34d399" }}
+              style={{ borderBottomColor: "var(--accent-emerald)" }}
               title={`PR #${activePr.number}: ${activePr.title}`}
             >
               <span
@@ -222,7 +223,7 @@ export const ProjectTabBar: React.FC<{
                 style={{ background: checkStatusColor(activePr.checksState) }}
                 title={`CI checks: ${activePr.checksState || "unknown"}`}
               />
-              <GitPullRequest size={11} color="#34d399" />
+              <GitPullRequest size={11} color="var(--accent-emerald)" />
               <span className="project-tab-label">
                 #{activePr.number} {activePr.title}
               </span>
@@ -241,11 +242,12 @@ export const ProjectTabBar: React.FC<{
             <button
               className={`project-tab ${prMenuOpen || activePr ? "active" : ""}`}
               title="Browse & switch open Pull Requests"
+              aria-expanded={prMenuOpen}
               onClick={() => setPrMenuOpen((v) => !v)}
             >
-              <GitPullRequest size={11} color="#34d399" />
+              <GitPullRequest size={11} color="var(--accent-emerald)" />
               <span>PRs</span>
-              <span className="badge badge-emerald">{prLoading ? "…" : prs.length}</span>
+              <span className="badge badge-emerald">{prLoading ? "…" : prError ? "!" : prs.length}</span>
               <ChevronDown size={11} />
             </button>
 
@@ -275,71 +277,54 @@ export const ProjectTabBar: React.FC<{
                 </div>
                 <div className="tabbar-popover-list">
                   {filteredPrs.length === 0 ? (
-                    <div className="muted-empty">No open pull requests found.</div>
+                    <div className="muted-empty">
+                      {prLoading
+                        ? "Loading pull requests..."
+                        : prError
+                          ? `Pull requests could not be loaded: ${prError}`
+                          : prs.length > 0
+                            ? "No pull request matches this filter."
+                            : "No open pull requests."}
+                    </div>
                   ) : (
                     <>
-                      {readyPrs.length > 0 && (
-                        <div className="tabbar-popover-group">
-                          <div className="tabbar-popover-group-title">
-                            READY FOR REVIEW ({readyPrs.length})
-                          </div>
-                          {readyPrs.map((pr) => (
-                            <div
-                              key={pr.number}
-                              className={`tabbar-popover-item ${activePr?.number === pr.number ? "active" : ""}`}
-                              onClick={() => {
-                                setPrMenuOpen(false);
-                                onSelectTab(activeProjectRoot, { kind: "pr", number: pr.number });
-                              }}
-                            >
-                              <span
-                                className="pr-check-dot"
-                                style={{ background: checkStatusColor(pr.checksState) }}
-                              />
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div className="file-label">
-                                  <strong style={{ color: "#34d399" }}>#{pr.number}</strong> {pr.title}
-                                </div>
-                                <div className="file-label mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                                  {pr.headRef}
-                                  {pr.author ? ` · @${pr.author}` : ""}
+                      {[
+                        { title: "READY FOR REVIEW", list: readyPrs },
+                        { title: "DRAFTS", list: draftPrs },
+                      ]
+                        .filter((group) => group.list.length > 0)
+                        .map((group) => (
+                          <div key={group.title} className="tabbar-popover-group">
+                            <div className="tabbar-popover-group-title">
+                              {group.title} ({group.list.length})
+                            </div>
+                            {group.list.map((pr) => (
+                              <div
+                                key={pr.number}
+                                className={`tabbar-popover-item ${activePr?.number === pr.number ? "active" : ""}`}
+                                {...clickable(() => {
+                                  setPrMenuOpen(false);
+                                  onSelectTab(activeProjectRoot, { kind: "pr", number: pr.number });
+                                })}
+                              >
+                                <span
+                                  className="pr-check-dot"
+                                  style={{ background: checkStatusColor(pr.checksState) }}
+                                  title={`CI checks: ${pr.checksState || "unknown"}`}
+                                />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div className="file-label">
+                                    <strong style={{ color: "var(--accent-emerald)" }}>#{pr.number}</strong> {pr.title}
+                                  </div>
+                                  <div className="file-label mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                                    {pr.headRef}
+                                    {pr.author ? ` · @${pr.author}` : ""}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {draftPrs.length > 0 && (
-                        <div className="tabbar-popover-group">
-                          <div className="tabbar-popover-group-title">
-                            DRAFTS ({draftPrs.length})
+                            ))}
                           </div>
-                          {draftPrs.map((pr) => (
-                            <div
-                              key={pr.number}
-                              className={`tabbar-popover-item ${activePr?.number === pr.number ? "active" : ""}`}
-                              onClick={() => {
-                                setPrMenuOpen(false);
-                                onSelectTab(activeProjectRoot, { kind: "pr", number: pr.number });
-                              }}
-                            >
-                              <span
-                                className="pr-check-dot"
-                                style={{ background: checkStatusColor(pr.checksState) }}
-                              />
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div className="file-label">
-                                  <strong style={{ color: "#34d399" }}>#{pr.number}</strong> {pr.title}
-                                </div>
-                                <div className="file-label mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                                  {pr.headRef}
-                                  {pr.author ? ` · @${pr.author}` : ""}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                        ))}
                     </>
                   )}
                 </div>

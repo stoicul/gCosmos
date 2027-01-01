@@ -141,6 +141,8 @@ export interface DiffLine {
   newLineNo: number | null;
   content: string;
   spans: WordSpan[];
+  /** True when this line is the last one and has no line break after it. */
+  noNewline?: boolean;
 }
 
 export interface DiffHunk {
@@ -277,6 +279,8 @@ export type ConflictSegment =
       oursLines: string;
       baseLines: string | null;
       theirsLines: string;
+      oursEmpty: boolean;
+      theirsEmpty: boolean;
       trivialSuggestion: string | null;
     };
 
@@ -284,6 +288,10 @@ export interface ConflictFileDetail {
   path: string;
   segments: ConflictSegment[];
   conflictCount: number;
+  /** False for binary, deleted or otherwise unmarked files: only a whole side can be kept. */
+  textResolvable: boolean;
+  oursExists: boolean;
+  theirsExists: boolean;
   oursBlame: ConflictBlameHint | null;
   theirsBlame: ConflictBlameHint | null;
 }
@@ -328,6 +336,8 @@ export interface WorktreeInfo {
 export interface StackBranchNode {
   name: string;
   parentBranch: string | null;
+  /** True when the parent was set by the user instead of assumed. */
+  parentLinked: boolean;
   aheadOfParent: number;
   isHead: boolean;
 }
